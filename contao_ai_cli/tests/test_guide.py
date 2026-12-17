@@ -99,21 +99,16 @@ def test_the_build_copies_the_guide_into_the_package(tmp_path, monkeypatch):
     assert target.read_bytes() == (REPO / "GUIDE.md").read_bytes()
     assert str(target) in build.get_outputs()
     assert build.get_output_mapping()[str(target)] == str(REPO / "GUIDE.md")
-    # The development guide stays in the repository.
-    assert not (tmp_path / "contao_ai_cli" / "AGENTS.md").exists()
-
-
-def test_claude_md_only_imports_the_shared_guide():
-    text = (REPO / "CLAUDE.md").read_text(encoding="utf-8")
-    assert "@AGENTS.md" in text
-    assert len(text.splitlines()) < 5
+    # The contribution rules stay in the repository.
+    assert not (tmp_path / "contao_ai_cli" / "CONTRIBUTING.md").exists()
 
 
 def test_the_guide_carries_no_development_notes():
-    # GUIDE.md reaches every installation; how to work on the CLI stays in AGENTS.md.
+    # GUIDE.md reaches every installation; how to work on the CLI stays in CONTRIBUTING.md.
     guide = (REPO / "GUIDE.md").read_text(encoding="utf-8")
-    agents = (REPO / "AGENTS.md").read_text(encoding="utf-8")
-    for marker in ("## Working on this CLI", "python -m pytest", "CHANGELOG"):
+    contributing = (REPO / "CONTRIBUTING.md").read_text(encoding="utf-8")
+    for marker in ("## What a contribution needs", "python -m pytest", "CHANGELOG"):
         assert marker not in guide, f"GUIDE.md carries {marker!r}"
-    assert "## Working on this CLI" in agents  # known match: the section exists, just elsewhere
-    assert "## Step 1" in guide and "## Step 1" not in agents
+    # known match: the markers exist, just elsewhere
+    assert "## What a contribution needs" in contributing and "python -m pytest" in contributing
+    assert "## Step 1" in guide and "## Step 1" not in contributing

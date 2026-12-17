@@ -6,7 +6,7 @@ project, with the CLI installed through pipx, never saw it: the package carried
 nothing but the short skills/SKILL.md. Since v0.26.0 the build copies the guide
 into the package (setup.py, build_py), and this command hands it out, so the text
 an agent reads matches the version it runs. It is GUIDE.md, how to use the CLI;
-AGENTS.md is for developing it and does not ship.
+CONTRIBUTING.md is for developing it and does not ship.
 
 Lookup order: the copy inside the package, then the repository root next to it
 (an editable install or a plain checkout, where build_py never ran). Read-only;

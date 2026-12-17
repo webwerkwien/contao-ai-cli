@@ -42,7 +42,7 @@ At most five nits per review; summarise the rest as a count.
 
 ## Do not report
 
-- Style and naming, unless it contradicts a convention in `AGENTS.md`.
+- Style and naming, unless it contradicts a rule in `CONTRIBUTING.md`.
 - Missing type hints or lint findings. Neither a type checker nor a linter is
   configured here; proposing to add one is a separate change, not a review
   comment on someone else's diff.

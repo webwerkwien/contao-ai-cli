@@ -12,8 +12,8 @@ class BuildWithGuide(build_py):
 
     The guide sits at the root next to README, and package_data cannot reach
     outside the package directory. Without this copy an installed CLI carries no
-    guide at all (`contao-ai-cli guide`, v0.26.0). AGENTS.md, the development
-    guide, stays in the repository.
+    guide at all (`contao-ai-cli guide`, v0.26.0). CONTRIBUTING.md, how to
+    contribute, stays in the repository.
     """
 
     def _guide_target(self) -> str:
