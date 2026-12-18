@@ -135,7 +135,8 @@ time a session is used after a pause, without touching stdout or any JSON answer
 (the bundles on the server). A bundle update brings the bundle's own dependencies along
 (`symfony/ai` for the backend bundle) and names every other package that moved, or says it
 could not tell; it never updates
-Contao itself — if a bundle release needs a newer Contao, update Contao first. Set `CONTAO_AI_CLI_NO_UPDATE_CHECK=1` to turn the check off
+Contao itself — if a bundle release needs a newer Contao, update Contao first
+(`contao update`: it plans the update, and carries out exactly that plan with a backup). Set `CONTAO_AI_CLI_NO_UPDATE_CHECK=1` to turn the check off
 (CI, cron).
 
 `health` also names the newest Contao patch of the installed branch (`contao.latestPatch`)

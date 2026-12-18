@@ -4,6 +4,36 @@ All notable changes to this project are documented here. The project adheres to 
 
 This file was reconstructed from the git history and the GitHub releases on 2026-08-24, so entries before that date describe what the tags contain rather than what was written at release time.
 
+## v1.22.0 - 2026-12-18
+
+Works with the same core versions as v1.21.0; nothing new needs contao-ai-core-bundle.
+
+### Added
+
+- **`contao update` plans an update of Contao and its packages** without changing the site:
+  `--scope security` (fix the known vulnerabilities), `--scope contao` (newest patch of the
+  installed branch, with all packages released together with it), both, or `--package`.
+  The plan holds each package to its installed branch, adds the partners Composer asks for,
+  names what a dependency holds back, and lists `changes`, `fixes`, `remaining`, `blocked`
+  and pending migrations. `--with-dependencies` lets dependencies move as the Contao Manager
+  does. Without a scope it shows the situation only.
+- **`contao update --plan ID --yes` carries out exactly that plan**: a lock on the server,
+  the dry run again (it stops when anything differs), a backup to a folder outside the
+  public folder that is read back, `composer.lock` checked against the plan before anything
+  is installed, the maintenance mode, `composer install`, migrations without deletes, the
+  cache, and afterwards `composer.lock`, `composer audit`, the pages and the prod log
+  again. The answer names the way back for code and database apart. A failure after
+  Composer started leaves the maintenance mode on and says how to turn it off. Without
+  `--yes` it only shows the steps.
+- **Settings per site:** `contao update --save` keeps the scope, backup folder and level,
+  pages to check and the maintenance choice in the session; `health` shows them.
+- **`bundle update` checks the site** before and after and answers with `siteCheck`.
+
+### Changed
+
+- The guide's section "Updating Contao" describes the new command and every field of its
+  answers.
+
 ## v1.21.0 - 2026-12-18
 
 Works with the same core versions as v1.20.1; nothing new needs contao-ai-core-bundle.

@@ -275,58 +275,106 @@ generic write for foreign tables.
 > back-end module of the catalog stops working too. v4 (`catalog-manager-bundle`) does not
 > have this. Seen on Contao 5.7.15 with DBAL 4.4.5.
 
-### Updating Contao (v1.21.0)
+### Updating Contao: `contao update` (v1.22.0)
 
-There is no `contao update` command yet. Until there is, an update of Contao or of the
-packages around it goes through Composer, with the command `health` reports. **What is
-updated, and when, is the user's decision** — security fixes only, the newest Contao patch,
-or named packages. Do not widen it on your own. The order:
+An update of Contao or of the packages around it is planned first and carried out second,
+exactly as planned. **What is updated, and when, is the user's decision** — security fixes
+only, the newest Contao patch, or named packages. Do not widen it on your own.
 
-1. **Look.** `health --json` answers `contao.latestPatch` and `contao.update_available`
-   (the newest patch of the installed branch), `contao.newerBranches` (a version jump —
-   only on the user's explicit wish, never as part of an update), `manager` (the Contao
-   Manager's own version) and `composer.command`. `<composer.command> audit` lists known
-   vulnerabilities of the installed packages.
-2. **The Contao Manager first, and on its own.** If `manager.update_available` is true,
-   offer `manager update` (it shows what it would do), then run `manager update --yes`
-   after a yes. It swaps one file and brings a newer Composer along; Contao, its packages
-   and the database stay as they are. Never in the same step as Contao.
-3. **Backup.** `backup create`, and copy `composer.json` and `composer.lock` aside, to a
-   folder the web server does not serve. Contao deletes older backups in `var/backups` by
-   its own retention rules, so copy the dump there too if it has to last. `vendor/` is not
-   needed: it is rebuilt from `composer.lock`.
-4. **Dry run with an explicit package list:**
-   `<composer.command> update 'contao/*' --no-interaction --dry-run`. Read the `Upgrading`
-   lines, not the summary.
-5. **Ask the user**, with each package and its old and new version from the dry run.
-6. **Maintenance mode on:** `contao maintenance status`, then `contao maintenance enable`.
-   If it was already on, it stays on afterwards.
-7. **Update:** the same command without `--dry-run`, output read in full.
-8. **Migrate:** `contao migrate --dry-run`, then `contao migrate`. Then `cache clear`.
-9. **Maintenance mode off** (`contao maintenance disable`) — unless Composer or the
-   migration failed: then leave it on, tell the user, and name the backup.
-10. **Check:** the site's main pages (status and title), `health` and `audit` again.
+```bash
+contao-ai-cli contao update                          # the situation only, no plan
+contao-ai-cli contao update --scope security --json  # plan: fix the known vulnerabilities
+contao-ai-cli contao update --scope contao --json    # plan: newest patch of the installed branch
+contao-ai-cli contao update --package scheb/2fa-bundle --json   # plan: exactly these packages
+contao-ai-cli contao update --plan <id> --backup-dir <dir> --json        # what --yes would do
+contao-ai-cli contao update --plan <id> --backup-dir <dir> --yes --json  # carry it out
+```
 
-Four traps, each seen in practice:
+**The order:**
 
-- **Composer can leave a package where it is, without an error.** A partial update that
-  needs a newer dependency outside the list resolves to the old version and exits 0. Compare
-  the dry run's `Upgrading` lines with your list: a package without a line did not move.
-  `<composer.command> why-not <package> <version>` names what holds it back; add that
-  package to the list and run the dry run again. The same goes for `contao/core-bundle`
-  staying below `contao.latestPatch`.
-- **Packages released together go together.** Some projects split one release into
-  several packages that require each other in exactly the same version (`self.version`),
-  e.g. `scheb/2fa-bundle` and `scheb/2fa-backup-code`. Name all of them (`'scheb/2fa-*'`),
-  or Composer refuses or moves none.
-- **Hold the branch.** Where `composer.json` allows the next minor, a package of the list
-  can jump to it while its siblings stay — a mixed state. Pin the branch in the list:
-  `'symfony/http-kernel:7.4.*'`. A move to the next minor is a step of its own.
-- **Never `composer update` without a package list,** and not with `-W`
-  (`--with-all-dependencies`) either: both move everything `composer.json` allows, dozens
-  of packages where a fix needed two. Quote patterns such as `'contao/*'`: a Contao root
-  often has a `contao/` folder, and an unquoted pattern is expanded by the shell into its
-  file names.
+1. **The Contao Manager first, and on its own.** If `health` says `manager.update_available`,
+   offer `manager update`, then `manager update --yes` after a yes. Never in the same step
+   as Contao. A plan names it as `managerUpdate`.
+2. **Plan.** `--scope security`, `--scope contao`, both (`--scope security,contao`) or
+   `--package` (repeatable). Planning only runs Composer dry runs; nothing on the site
+   changes. `--with-dependencies` lets the dependencies of the list move to their newest
+   allowed version too, as the Contao Manager does; without it they move only where the new
+   versions require it. Both keep the installed branch.
+3. **Ask the user** with every entry of `changes` (package, old and new version), `fixes`,
+   `remaining`, `blocked` and `pendingMigrations`.
+4. **Backup folder.** The run does not start without one. If none is saved, the answer has
+   `suggestedBackupDir`; ask the user where backups of this site belong, then pass
+   `--backup-dir` (with `--save` to keep it). It must lie outside the public folder (also
+   through a symlink) and outside `var/cache`.
+5. **Carry out** with `--plan <id> --yes` after the user's yes to that plan. Without
+   `--yes` the answer lists the steps and changes nothing.
+
+**What the run does, in this order:** a lock on the server; the dry run again (when
+`composer.lock` or the changes differ from the plan it stops, `stage: "recheck"`, and
+nothing has changed: make a new plan); backup folder checked; pages and prod log read;
+backup made and read back; `composer update <list> --no-install` (only `composer.lock` is
+written, and it must hold exactly the planned versions, else it is put back from the backup);
+maintenance mode on, unless `--no-maintenance` or it was already on; `composer install`;
+`contao:migrate` (never with deletes); cache clear; maintenance mode off (only if the run
+switched it on); then `composer.lock`, `composer audit`, the pages and the prod log again.
+
+**The plan's answer:**
+
+| Field | Meaning |
+|---|---|
+| `id` | the plan to pass to `--plan`; kept for 24 hours, for this session only |
+| `executable` | false when the plan changes nothing; such a plan is not saved and cannot be run |
+| `status`, `message` | `error` with a message when no plan could be made (lock unreadable, package not installed, Composer out of memory, unresolvable) |
+| `via` | `contao-manager` or `composer`: whose Composer runs |
+| `list` | the packages passed to Composer, each held to its branch (`name:X.Y.*`) |
+| `rounds` | packages added because Composer asked for them as partners |
+| `changes` | `{package, action, from, to}` per package Composer would change |
+| `fixes` | the vulnerabilities these changes fix |
+| `remaining` | vulnerabilities left after the plan |
+| `blocked` | `{package, reason, ...}`: what cannot be fixed here — `newer-branch-only` (only a newer branch has the fix: a step of its own), `no-fix`, `packagist-unreachable`, `below-newest-patch` (with Composer's reasons) |
+| `pendingMigrations` | migrations and schema changes already pending before the update |
+| `notReloadable` | packages not on Packagist (path or private repositories): the way back needs their source |
+| `requirements` | PHP and Composer versions on the server |
+| `managerUpdate` | a newer Contao Manager; update it first |
+
+**The run's answer:**
+
+| Field | Meaning |
+|---|---|
+| `status` | `ok`; `warning` when the update went through but a page got worse or new errors appeared in the prod log; `error` otherwise |
+| `stage` | where an error stopped the run: `lock`, `recheck`, `backup`, `resolve`, `install`, `migrate`, `cache` |
+| `message` | what happened; after a failure from `install` on, also whether the maintenance mode is still on and the command to turn it off |
+| `changes`, `fixes`, `remaining` | as carried out, and the vulnerabilities still found by `composer audit` afterwards (`null`: the audit could not be read) |
+| `audit` | number of vulnerabilities after the run |
+| `lockCheck` | differences between `composer.lock` and the plan; empty when it matches |
+| `backup` | `{status, dir, database, tables, files, archives}` |
+| `maintenance` | `{before, after, turnedOn}` |
+| `migrate` | the result of `contao:migrate` |
+| `siteCheck` | `{worse, notChecked, changed, pages}`: only a page that was fine before and is not now counts as worse; a page that could not be reached is `notChecked`, never fine |
+| `newLogErrors` | new kinds of ERROR/CRITICAL lines in the prod log (`null`: not readable) |
+| `wayBack` | `code` and `database` commands apart, with a `warning`: restoring the database loses everything written since the backup |
+| `running`, `lockKept` | another run holds the lock, or the connection broke after Composer started and the lock was kept |
+
+**After a failure:** read `stage` and `message`. Nothing is rolled back on its own. If the
+connection broke (`lockKept`), Composer may still be running on the server: check the site
+and `composer.lock` before anything else, and remove the lock with `--release-lock` only
+once nothing runs. Restore the code alone first if that is enough; the database only with
+the user's yes, after naming what would be lost.
+
+**Settings per site:** `--save` keeps `--scope`, `--backup-dir`, `--backup-level`
+(`basic`: database, `composer.json`, `composer.lock`; `extended`: plus `templates`, `config`,
+`src`, `contao`; `full`: plus `files`), `--check-url` (repeatable; default: the domains of
+the published root pages, at most five) and `--maintenance/--no-maintenance` in the session.
+`health` shows them. Values in a call go first. A saved scope makes `contao update` plan
+with it; nothing is carried out without `--plan <id> --yes`.
+
+`bundle update` checks the same pages before and after and answers with `siteCheck` too.
+
+**Doing it by hand** (only where `contao update` cannot be used): never `composer update`
+without a package list and not with `-W`; hold the branch (`'name:7.4.*'`); name packages
+released together (`self.version`, e.g. `'scheb/2fa-*'`) together; read the dry run's
+`Upgrading` lines, since a partial update can leave a package where it is and exit 0; and
+quote patterns such as `'contao/*'`, which the shell would otherwise expand.
 
 ### `self-update`
 
