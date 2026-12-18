@@ -164,11 +164,16 @@ def execute(backend, plan: dict, *, backup_dir: str, backup_level: str = "basic"
 
     held = acquire_lock(backend, plan["id"])
     if not held["acquired"]:
+        on = maintenance_enabled(backend)
+        report["maintenance"]["after"] = on
+        state = {True: " The maintenance mode is ON.", False: " The maintenance mode is off.",
+                 None: ""}[on]
         return {**report, "stage": "lock", "running": held,
                 "message": f"Another update holds the lock (plan {held.get('planId')}, started "
                            f"{held.get('started')}, last step {held.get('step')}). It is either still running "
-                           f"or was cut off. Check the site and composer.lock first; once you are sure nothing "
-                           f"runs, remove the lock with `{_cli(session)} contao update --release-lock`."}
+                           f"or was cut off.{state} Check the site and composer.lock first (after a cut-off run, "
+                           f"`composer install` completes what composer.lock already holds); once you are sure "
+                           f"nothing runs, remove the lock with `{_cli(session)} contao update --release-lock`."}
     progress = {"step": "start"}
     try:
         result = _run(backend, plan, report, progress, backup_dir, backup_level, list(check_urls),

@@ -190,6 +190,7 @@ class TestLock:
         assert report["running"] == {"acquired": False, "planId": "fedcba987654",
                                      "started": "2026-12-18T09:00:00Z", "step": "install"}
         assert site.locked  # someone else's lock is not ours to remove
+        assert report["maintenance"]["after"] is False and "maintenance mode is off" in report["message"]
 
     def test_a_running_manager_task(self, monkeypatch):
         site = Site(monkeypatch)

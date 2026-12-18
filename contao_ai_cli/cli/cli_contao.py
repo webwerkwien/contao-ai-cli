@@ -130,7 +130,8 @@ def _plan_text(plan: dict) -> str:
         lines = [plan.get("message", "")]
         sec, contao = plan.get("security"), plan.get("contao") or {}
         lines.append("security: " + ("not readable" if sec is None else
-                                     f"{sec['findings']} finding(s) in {', '.join(sec['packages']) or 'no package'}"))
+                                     f"{sec['findings']} finding(s) in {', '.join(sec['packages'])}"
+                                     if sec["findings"] else "no known vulnerabilities"))
         lines.append(f"contao: {contao.get('installed')} (newest patch {contao.get('latestPatch') or 'unknown'})")
         return "\n".join(lines)
     lines = [f"Plan {plan['id']} via {plan['via']}" + (", with dependencies" if plan.get("withDependencies") else "")]
