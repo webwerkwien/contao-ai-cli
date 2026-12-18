@@ -218,3 +218,37 @@ class TestLog:
 
     def test_unreadable_is_none_not_clean(self):
         assert sc.new_errors(None, {"files": {}, "errors": []}) is None
+
+
+class TestBundleUpdateSiteCheck:
+    """`bundle update` checks the pages before and after (task 12); status stays Composer's."""
+
+    def _invoke(self, tmp_path, monkeypatch, after_status, saved_urls=None, composer_status="ok"):
+        import json as _json
+        from click.testing import CliRunner
+        from contao_ai_cli.cli import cli_bundle
+        from contao_ai_cli.core import bundles
+        session = tmp_path / "site.json"
+        session.write_text(_json.dumps({"host": "h", "update": {"checkUrls": saved_urls}} if saved_urls
+                                       else {"host": "h"}))
+        monkeypatch.setattr(cli_bundle, "_get_backend", lambda path: MagicMock())
+        monkeypatch.setattr(sc, "default_urls", lambda b: ["https://example.com/"])
+        snaps = [[page("https://example.com/")], [page("https://example.com/", after_status)]]
+        seen = []
+        monkeypatch.setattr(sc, "snapshot", lambda urls, backend=None: seen.append(urls) or snaps.pop(0))
+        monkeypatch.setattr(bundles, "install_bundle", lambda b, n, a, p: {"status": composer_status, "installed": "v2"})
+        result = CliRunner().invoke(cli_bundle.bundle, ["update", "core", "--json"], obj={"session": str(session)})
+        return _json.loads(result.output), result.exit_code, seen
+
+    def test_a_page_that_got_worse_is_reported_status_unchanged(self, tmp_path, monkeypatch):
+        data, code, _ = self._invoke(tmp_path, monkeypatch, 500)
+        assert data["status"] == "ok" and code == 0
+        assert data["siteCheck"]["worse"][0]["after"] == 500 and "Worse" in data["siteCheck"]["message"]
+
+    def test_unchanged_pages(self, tmp_path, monkeypatch):
+        data, _, _ = self._invoke(tmp_path, monkeypatch, 200)
+        assert data["siteCheck"]["worse"] == [] and data["siteCheck"]["pages"][0]["status"] == 200
+
+    def test_saved_pages_go_before_the_root_pages(self, tmp_path, monkeypatch):
+        _, _, seen = self._invoke(tmp_path, monkeypatch, 200, saved_urls=["https://example.org/a"])
+        assert seen[0] == ["https://example.org/a"]

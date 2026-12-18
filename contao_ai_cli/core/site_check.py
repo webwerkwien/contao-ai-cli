@@ -51,8 +51,8 @@ def default_urls(backend) -> list[str]:
     sql = "SELECT dns, useSSL FROM tl_page WHERE type='root' AND published='1' AND dns<>''"
     try:
         rows = parse_table(backend.run(f"dbal:run-sql {shlex.quote(sql)}")["stdout"])
-    except ContaoBackendError:
-        return []
+    except (ContaoBackendError, TypeError, KeyError, AttributeError):
+        return []  # finding pages to check must never stop the update it belongs to
     urls = []
     for row in rows if isinstance(rows, list) else []:
         dns = str(row.get("dns") or "").strip()

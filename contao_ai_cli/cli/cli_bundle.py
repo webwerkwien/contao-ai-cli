@@ -6,7 +6,7 @@ could not reach it at all.
 """
 import click
 
-from contao_ai_cli.core import bundles as bundles_mod, session as session_mod
+from contao_ai_cli.core import bundles as bundles_mod, contao_update, session as session_mod, site_check
 from contao_ai_cli.core.status import bridge_step, cli_prefix
 from .cli_health import _session_name as _session_arg
 from .helpers import _get_backend, _output
@@ -48,7 +48,16 @@ def _resolve(name: str, action: str = "install") -> str:
 def _run(ctx, name, action, allow_plugins, as_json):
     name = _resolve(name, action)
     session_path = ctx.obj.get("session") or session_mod.DEFAULT_SESSION_FILE
-    result = bundles_mod.install_bundle(_get_backend(session_path), name, action, allow_plugins)
+    backend = _get_backend(session_path)
+    # An update is checked against the pages before and after (v1.22.0); an install has no
+    # "before" worth comparing with.
+    urls = []
+    if action == "update":
+        urls = contao_update.load_settings(session_path).get("checkUrls") or site_check.default_urls(backend)
+        before = site_check.snapshot(urls, backend) if urls else []
+    result = bundles_mod.install_bundle(backend, name, action, allow_plugins)
+    if action == "update":
+        result["siteCheck"] = _site_check(backend, urls, before)
     # Installed is what counts, not ok: after a failed contao:migrate the core is there, and
     # a flag left false refused every core command as "not installed".
     if name == "core" and result.get("installed"):
@@ -64,6 +73,20 @@ def _run(ctx, name, action, allow_plugins, as_json):
     _output(result, as_json or ctx.obj.get("as_json"))
     if result["status"] == "error":
         ctx.exit(1)
+
+
+def _site_check(backend, urls, before) -> dict:
+    """Pages before and after; a page that got worse is a note, `status` stays Composer's."""
+    if not urls:
+        return {"worse": [], "notChecked": [], "changed": [], "pages": [],
+                "message": "No pages to check: no root page with a domain, and none saved "
+                           "(contao update --check-url URL --save)."}
+    after = site_check.snapshot(urls, backend)
+    check = {**site_check.compare(before, after), "pages": after}
+    if check["worse"]:
+        check["message"] = "Worse than before the update: " + ", ".join(
+            f"{w['url']} ({w['before']} -> {w['after']})" for w in check["worse"])
+    return check
 
 
 @click.group()
