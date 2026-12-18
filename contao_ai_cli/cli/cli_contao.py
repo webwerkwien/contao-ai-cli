@@ -164,28 +164,43 @@ def _plan_text(plan: dict) -> str:
               help="basic (database, composer.json/.lock), extended (+templates, config, src, contao), full (+files)")
 @click.option("--check-url", "check_urls", multiple=True,
               help="Page to check before and after (repeatable); default: the domains of the root pages")
-@click.option("--no-maintenance", is_flag=True, help="Do not switch on the maintenance mode during the update")
+@click.option("--maintenance/--no-maintenance", default=None,
+              help="Switch the maintenance mode on during the update (default: on)")
+@click.option("--save", is_flag=True,
+              help="Save --scope, --backup-dir, --backup-level, --check-url and --maintenance for this site")
 @click.option("--release-lock", is_flag=True,
               help="Remove the lock of a cut-off run (only once you are sure nothing runs)")
 @click.option("--json", "as_json", is_flag=True)
 @click.pass_context
 def update(ctx, scope, packages, with_dependencies, plan_id, yes, backup_dir, backup_level, check_urls,
-           no_maintenance, release_lock, as_json):
+           maintenance, save, release_lock, as_json):
     """Plan an update of Contao and its packages, or carry out a plan with --plan ID --yes."""
     session_path = ctx.obj.get("session") or session_mod.DEFAULT_SESSION_FILE
     session = Path(session_path).stem
     as_json = as_json or ctx.obj.get("as_json")
+    given = {"scope": sorted(scope) or None, "backupDir": backup_dir, "backupLevel": backup_level,
+             "checkUrls": list(check_urls) or None, "maintenance": maintenance}
+    if save:
+        try:
+            saved = contao_update.save_settings(session_path, given)
+        except ValueError as e:
+            _output({"status": "error", "message": str(e)}, as_json)
+            ctx.exit(1)
+        _output({"status": "ok", "update": saved,
+                 "message": "Saved. They fill in what a call leaves out; nothing runs because of them."}, as_json)
+        return
+    settings = contao_update.resolve_settings(contao_update.load_settings(session_path), given)
     b = _get_backend(session_path)
     if release_lock:
         update_run.release_lock(b)
         result = {"status": "ok", "message": "Lock removed."}
     elif plan_id:
-        result = _carry_out(b, plan_id, yes, session, ctx.obj.get("session"), backup_dir, backup_level,
-                            check_urls, not no_maintenance)
-    elif not scope and not packages:
+        result = _carry_out(b, plan_id, yes, session, ctx.obj.get("session"), settings)
+    elif not settings["scope"] and not packages:
         result = contao_update.situation_report(b)
     else:
-        result = contao_update.build_plan(b, scope=scope, packages=packages, with_dependencies=with_dependencies)
+        result = contao_update.build_plan(b, scope=set(settings["scope"]) if not packages or scope else set(),
+                                          packages=packages, with_dependencies=with_dependencies)
         contao_update.add_manager_hint(result, manager_mod.manager_state(b))
         if result.get("executable"):
             result["planFile"] = contao_update.save_plan(result, session)
@@ -194,21 +209,23 @@ def update(ctx, scope, packages, with_dependencies, plan_id, yes, backup_dir, ba
         ctx.exit(1)
 
 
-def _carry_out(b, plan_id, yes, session, session_arg, backup_dir, backup_level, check_urls, maintenance):
+def _carry_out(b, plan_id, yes, session, session_arg, settings):
     plan = contao_update.load_plan(plan_id)
     problem = update_run.check_plan(plan, session)
     if problem:
         return {"status": "error", "code": 1, "planId": plan_id, "message": problem}
+    backup_dir = settings["backupDir"]
     if not backup_dir:
         return {"status": "error", "code": 1, "planId": plan_id, "suggestedBackupDir": update_backup.suggest_location(b),
                 "message": "No backup folder set; the update does not start without one. Ask the user where "
-                           "backups of this site belong (outside the public folder) and pass --backup-dir."}
-    options = {"backupDir": backup_dir, "backupLevel": backup_level or "basic", "maintenance": maintenance}
-    urls = list(check_urls) or site_check.default_urls(b)
+                           "backups of this site belong (outside the public folder), then pass --backup-dir "
+                           "(with --save to keep it for this site)."}
+    options = {"backupDir": backup_dir, "backupLevel": settings["backupLevel"], "maintenance": settings["maintenance"]}
+    urls = settings["checkUrls"] or site_check.default_urls(b)
     if not yes:
         return {**update_run.preview(plan, options), "checkUrls": urls}
     return update_run.execute(b, plan, backup_dir=backup_dir, backup_level=options["backupLevel"], check_urls=urls,
-                              maintenance=maintenance, session=_session_arg(session_arg))
+                              maintenance=options["maintenance"], session=_session_arg(session_arg))
 
 
 @contao_group.command("setup")

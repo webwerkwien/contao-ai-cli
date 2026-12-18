@@ -159,6 +159,13 @@ def health(ctx, as_json):
             fg="yellow",
         ))
 
+    saved = result.get("update") or {}
+    if saved:
+        parts = [f"{k}={','.join(v) if isinstance(v, list) else v}" for k, v in saved.items()]
+        click.echo(f"  Update    saved settings: {'  '.join(parts)}")
+    else:
+        click.echo("  Update    no saved settings (contao update --save)")
+
     click.echo()
     if not cli_status["up_to_date"] or (
         core_status.get("reachable")

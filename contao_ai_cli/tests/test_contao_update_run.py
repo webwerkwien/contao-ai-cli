@@ -310,3 +310,77 @@ class TestCommand:
         result, executed, _ = self._invoke(tmp_path, monkeypatch,
                                            ["--plan", "0123456789ab", "--yes", "--backup-dir", "x", "--json"])
         assert executed and executed[0]["backup_dir"] == "x" and executed[0]["maintenance"] is True
+
+
+class TestSettings:
+    """Saved settings fill in what a call leaves out; they never start anything (task 11)."""
+
+    def _session(self, tmp_path, extra=None):
+        path = tmp_path / "site.json"
+        path.write_text(json.dumps({"host": "h", "user": "u", "contao_root": "/r", "bridge_token": "secret",
+                                    **(extra or {})}))
+        return str(path)
+
+    def test_save_merges_and_keeps_the_rest_of_the_session(self, tmp_path):
+        path = self._session(tmp_path, {"update": {"backupDir": "old", "backupLevel": "full"}})
+        saved = contao_update.save_settings(path, {"backupDir": "../private/b", "scope": None, "checkUrls": None})
+        assert saved == {"backupDir": "../private/b", "backupLevel": "full"}
+        data = json.loads(open(path, encoding="utf-8").read())
+        assert data["bridge_token"] == "secret" and data["update"] == saved
+
+    def test_given_values_go_before_saved_ones(self):
+        out = contao_update.resolve_settings({"backupDir": "saved", "maintenance": False, "checkUrls": ["a"]},
+                                             {"backupDir": "given", "maintenance": None, "checkUrls": None})
+        assert out["backupDir"] == "given" and out["maintenance"] is False and out["checkUrls"] == ["a"]
+        assert out["backupLevel"] == "basic"
+
+    def test_unknown_keys_are_ignored(self, tmp_path):
+        path = self._session(tmp_path, {"update": {"backupDir": "b", "yes": True}})
+        assert contao_update.load_settings(path) == {"backupDir": "b"}
+
+    def _invoke(self, tmp_path, monkeypatch, args, update=None):
+        from contao_ai_cli.cli.cli_contao import contao_group
+        path = self._session(tmp_path, {"update": update} if update else None)
+        plans = tmp_path / "plans"
+        contao_update.save_plan(make_plan(), "site", directory=str(plans))
+        monkeypatch.setattr(contao_update, "load_plan", lambda pid: json.load(
+            open(plans / f"{pid}.json", encoding="utf-8")) if (plans / f"{pid}.json").exists() else None)
+        backend = MagicMock(php_path="php")
+        monkeypatch.setattr("contao_ai_cli.cli.cli_contao._get_backend", lambda p: backend)
+        monkeypatch.setattr(site_check, "default_urls", lambda b: ["https://example.com/"])
+        monkeypatch.setattr(contao_update, "situation_report", lambda b: {"status": "ok", "situation": True})
+        planned = []
+        monkeypatch.setattr(contao_update, "build_plan", lambda b, **k: planned.append(k) or {"status": "ok"})
+        monkeypatch.setattr(contao_update, "add_manager_hint", lambda plan, state: plan)
+        monkeypatch.setattr("contao_ai_cli.cli.cli_contao.manager_mod.manager_state", lambda b: {})
+        executed = []
+        monkeypatch.setattr(update_run, "execute", lambda *a, **k: executed.append(k) or {"status": "ok"})
+        result = CliRunner().invoke(contao_group, ["update", *args], obj={"session": path})
+        return result, planned, executed, path
+
+    def test_saved_backup_dir_and_maintenance_are_used(self, tmp_path, monkeypatch):
+        _, _, executed, _ = self._invoke(tmp_path, monkeypatch, ["--plan", "0123456789ab", "--yes", "--json"],
+                                         update={"backupDir": "../private/b", "maintenance": False})
+        assert executed[0]["backup_dir"] == "../private/b" and executed[0]["maintenance"] is False
+
+    def test_a_saved_setting_alone_never_runs_anything(self, tmp_path, monkeypatch):
+        # a saved scope makes the call plan (read-only); only --plan ID --yes carries out
+        result, planned, executed, _ = self._invoke(tmp_path, monkeypatch, ["--json"],
+                                                    update={"scope": ["security"], "backupDir": "b"})
+        assert planned and planned[0]["scope"] == {"security"} and executed == []
+
+    def test_without_scope_anywhere_only_the_situation(self, tmp_path, monkeypatch):
+        result, planned, executed, _ = self._invoke(tmp_path, monkeypatch, ["--json"])
+        assert json.loads(result.output)["situation"] is True and planned == [] and executed == []
+
+    def test_a_package_alone_does_not_take_the_saved_scope(self, tmp_path, monkeypatch):
+        _, planned, _, _ = self._invoke(tmp_path, monkeypatch, ["--package", "twig/twig", "--json"],
+                                        update={"scope": ["contao"]})
+        assert planned[0]["scope"] == set() and planned[0]["packages"] == ("twig/twig",)
+
+    def test_save_writes_only_and_runs_nothing(self, tmp_path, monkeypatch):
+        result, planned, executed, path = self._invoke(
+            tmp_path, monkeypatch, ["--save", "--backup-dir", "../private/b", "--scope", "security", "--json"])
+        assert json.loads(result.output)["update"] == {"backupDir": "../private/b", "scope": ["security"]}
+        assert planned == [] and executed == []
+        assert json.loads(open(path, encoding="utf-8").read())["update"]["backupDir"] == "../private/b"

@@ -168,7 +168,8 @@ def collect_status(session_path: str) -> dict:
 
     return {"cli": cli_status, "contao": contao_status, "core": core_status,
             "backend": backend_status, "bridge": bridge_status,
-            "composer": composer_status, "manager": manager_status}
+            "composer": composer_status, "manager": manager_status,
+            "update": {k: v for k, v in (cfg.get("update") or {}).items()} if isinstance(cfg.get("update"), dict) else {}}
 
 
 def next_steps(state: dict, session_name: str | None, always_backup: bool = True) -> list[dict]:

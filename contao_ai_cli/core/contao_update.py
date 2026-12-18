@@ -338,3 +338,37 @@ def load_plan(plan_id_: str, directory: str = PLANS_DIR) -> dict | None:
         return None
     with open(path, encoding="utf-8") as f:
         return json.load(f)
+
+
+# --- settings per site (session field `update`) ------------------------------------------------
+
+SETTING_KEYS = ("scope", "backupDir", "backupLevel", "checkUrls", "maintenance")
+
+
+def load_settings(session_path: str) -> dict:
+    """The saved `update` settings of a session; {} when none. They only fill in what a call
+    leaves out: a saved setting never starts anything by itself."""
+    from contao_ai_cli.core import session as session_mod
+    saved = session_mod.load_session(session_path).get("update")
+    return {k: v for k, v in saved.items() if k in SETTING_KEYS} if isinstance(saved, dict) else {}
+
+
+def save_settings(session_path: str, values: dict) -> dict:
+    """Merge `values` (None = not given) into the session's `update` field; returns the result.
+    The rest of the session file, bridge token included, is written back unchanged."""
+    from contao_ai_cli.core import session as session_mod
+    config = session_mod.load_session(session_path)
+    if not config:
+        raise ValueError("No session file to save the settings in.")
+    merged = {**load_settings(session_path), **{k: v for k, v in values.items() if k in SETTING_KEYS and v is not None}}
+    config["update"] = merged
+    session_mod.save_session(config, session_path)
+    return merged
+
+
+def resolve_settings(saved: dict, given: dict) -> dict:
+    """What a call uses: given values first, then saved ones, then the defaults."""
+    out = {"scope": [], "backupDir": None, "backupLevel": "basic", "checkUrls": [], "maintenance": True}
+    for source in (saved, given):
+        out.update({k: v for k, v in source.items() if k in SETTING_KEYS and v not in (None, [], "")})
+    return out
