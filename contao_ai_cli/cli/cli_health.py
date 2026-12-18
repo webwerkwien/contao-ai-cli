@@ -117,6 +117,21 @@ def health(ctx, as_json):
     if composer_status.get("note"):
         click.echo(click.style(f"            {composer_status['note']}", fg="yellow"))
 
+    # The Contao Manager's own version (v1.21.0), separate from Contao.
+    manager = result.get("manager", {})
+    if manager.get("present") is False:
+        click.echo("  Manager   not installed")
+    elif manager.get("present") and manager.get("installed") is None:
+        click.echo(click.style("  Manager   present, version not readable", fg="yellow"))
+    elif manager.get("present"):
+        line = f"  Manager   {manager['installed']}"
+        if manager.get("update_available"):
+            click.echo(click.style(f"{line}   -> update available: {manager['latest']}", fg="yellow"))
+        elif manager.get("update_available") is False:
+            click.echo(click.style(f"{line}   up to date", fg="green"))
+        else:
+            click.echo(f"{line}   (could not reach download.contao.org)")
+
     state = bridge_status["state"]
     if state == "ready":
         line = f"  Bridge    ready: {bridge_status['url']}   token: {bridge_status['token']}"
@@ -154,3 +169,5 @@ def health(ctx, as_json):
             "  Tip: 'contao-ai-cli self-update' / 'contao-ai-cli bundle update core' install updates.",
             fg="cyan",
         ))
+    if manager.get("update_available"):
+        click.echo(click.style("  Tip: 'contao-ai-cli manager update' updates the Contao Manager.", fg="cyan"))

@@ -12,6 +12,7 @@ from contao_ai_cli.cli.helpers import (
     detect_contao_manager, get_installed_package_versions, is_newer_version, version_tuple,
 )
 from contao_ai_cli.core import backend_bridge as bridge_mod, session as session_mod
+from contao_ai_cli.core.manager import latest_version as manager_latest_version, manager_state
 from contao_ai_cli.core.bundles import (
     composer_command, get_bundle_latest_version, get_package_releases, newer_branches, newest_patch,
 )
@@ -90,6 +91,8 @@ def collect_status(session_path: str) -> dict:
     # (issue #58). `via` is None only when we could not look.
     composer_status: dict = {"via": None, "command": None,
                              "managerPhar": None, "managerBundle": None}
+    # The Contao Manager's own version (v1.21.0). present None = could not look.
+    manager_status: dict = {"present": None, "installed": None, "latest": None, "update_available": None}
     # None = could not look, which is not the same as "not installed".
     backend_installed: bool | None = None
 
@@ -133,6 +136,7 @@ def collect_status(session_path: str) -> dict:
             "managerPhar": manager["phar_path"],
             "managerBundle": manager["manager_bundle"],
         }
+        manager_status = manager_state(backend, latest_lookup=manager_latest_version)
         if manager["phar_path"] and not manager["available"]:
             composer_status["note"] = (
                 "A Contao Manager phar is present but its config directory is missing, so "
@@ -163,7 +167,7 @@ def collect_status(session_path: str) -> dict:
 
     return {"cli": cli_status, "contao": contao_status, "core": core_status,
             "backend": backend_status, "bridge": bridge_status,
-            "composer": composer_status}
+            "composer": composer_status, "manager": manager_status}
 
 
 def next_steps(state: dict, session_name: str | None, always_backup: bool = True) -> list[dict]:
@@ -191,6 +195,15 @@ def next_steps(state: dict, session_name: str | None, always_backup: bool = True
     if not cli.get("up_to_date", True):
         steps.append({"command": "contao-ai-cli self-update", "optional": False,
                       "reason": f"contao-ai-cli {cli.get('installed')} -> {cli.get('latest')}."})
+
+    manager = state.get("manager", {})
+    if manager.get("update_available"):
+        # Never part of a Contao update and needs no database backup: one file is swapped,
+        # and the manager keeps the old one. First, because it brings its own Composer.
+        steps.append({"command": f"{prefix} manager update --yes", "optional": True,
+                      "reason": f"Contao Manager {manager.get('installed')} -> {manager.get('latest')}. "
+                                "Separate from Contao; it brings its own Composer, so update it before "
+                                "Contao. Ask the user."})
 
     bridge = state.get("bridge", {})
     if core.get("reachable") and state.get("backend", {}).get("installed") is None:
