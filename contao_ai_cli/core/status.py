@@ -9,12 +9,13 @@ meant.
 """
 from contao_ai_cli.cli.helpers import (
     BACKEND_BUNDLE, CONTAO_CORE_BUNDLE, CORE_BUNDLE, check_cli_update,
-    detect_contao_manager, get_installed_package_versions, is_newer_version, version_tuple,
+    detect_contao_manager, get_installed_package_versions, is_newer_version,
 )
 from contao_ai_cli.core import backend_bridge as bridge_mod, session as session_mod
 from contao_ai_cli.core.manager import latest_version as manager_latest_version, manager_state
 from contao_ai_cli.core.bundles import (
-    composer_command, get_bundle_latest_version, get_package_releases, newer_branches, newest_patch,
+    composer_command, get_bundle_latest_version, get_package_releases, is_plain_release, newer_branches,
+    newest_patch,
 )
 from contao_ai_cli.utils.contao_backend import ContaoBackend, ContaoBackendError
 
@@ -53,7 +54,7 @@ def contao_release_state(installed: str | None) -> dict:
     """
     state = {"installed": installed, "latestPatch": None,
              "update_available": None, "newerBranches": None}
-    if not version_tuple(installed):
+    if not is_plain_release(installed):
         return state
     releases = get_package_releases(CONTAO_CORE_BUNDLE)
     if releases is None:

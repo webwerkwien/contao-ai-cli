@@ -13,6 +13,7 @@ a token, and the two need opposite next steps.
 import click
 
 from contao_ai_cli.core import session as session_mod
+from contao_ai_cli.core.bundles import is_plain_release
 from pathlib import Path
 
 from contao_ai_cli.core.status import _bridge_state, collect_status, next_steps  # noqa: F401 - _bridge_state kept importable here for test_health.py
@@ -77,7 +78,7 @@ def health(ctx, as_json):
             click.echo(click.style(f"{line}   -> update available: {contao_status['latestPatch']}", fg="yellow"))
         elif contao_status.get("update_available") is False:
             click.echo(click.style(f"{line}   up to date", fg="green"))
-        elif contao_status.get("newerBranches") is None and str(contao_status["installed"])[:1].isdigit():
+        elif contao_status.get("newerBranches") is None and is_plain_release(contao_status["installed"]):
             click.echo(f"{line}   (could not reach Packagist)")
         else:
             click.echo(line)

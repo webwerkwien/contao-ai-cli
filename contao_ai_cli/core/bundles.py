@@ -66,24 +66,30 @@ def _stable_releases(releases) -> list[str]:
     return [v.lstrip("v") for v in releases if _STABLE_RELEASE.fullmatch(v)]
 
 
+def is_plain_release(version) -> bool:
+    """Exactly x.y.z (a leading v allowed). Anything else -- 5.7, 5.7.19.1, an RC, a dev
+    branch -- is not judged at all, so it can never be called current or outdated."""
+    return bool(_STABLE_RELEASE.fullmatch(str(version or "").strip()))
+
+
 def newest_patch(version, releases) -> str | None:
     """The highest stable release on the branch (major.minor) of `version`, or None.
 
     A newer branch is never the answer: moving from 5.7 to 6.0 is a version jump,
     not a patch, and reporting it as "update available" would invite one.
     """
-    current = version_tuple(version)
-    if len(current) < 2:
+    if not is_plain_release(version):
         return None
+    current = version_tuple(version)
     same = [v for v in _stable_releases(releases) if version_tuple(v)[:2] == current[:2]]
     return max(same, key=version_tuple) if same else None
 
 
 def newer_branches(version, releases) -> list[str]:
     """The newest stable release of every branch above the one `version` is on, oldest first."""
-    current = version_tuple(version)
-    if len(current) < 2:
+    if not is_plain_release(version):
         return []
+    current = version_tuple(version)
     best: dict[tuple, str] = {}
     for v in _stable_releases(releases):
         branch = version_tuple(v)[:2]

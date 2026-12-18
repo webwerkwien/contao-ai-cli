@@ -12,6 +12,7 @@ import shlex
 import urllib.request
 
 from contao_ai_cli.cli.helpers import MANAGER_PHAR_CANDIDATES, is_newer_version
+from contao_ai_cli.core.bundles import is_plain_release
 from contao_ai_cli.utils.contao_backend import ContaoBackendError, stderr_excerpt
 
 # The channel the manager's own self-update reads for a release build.
@@ -79,7 +80,8 @@ def _state(found: dict, latest_lookup=None) -> dict:
     if found["present"] is None:
         return state
     state["latest"] = (latest_lookup or latest_version)()
-    if state["installed"] and state["latest"]:
+    # A pre-release on either side cannot be compared; unknown, not "current".
+    if is_plain_release(state["installed"]) and is_plain_release(state["latest"]):
         state["update_available"] = is_newer_version(state["latest"], state["installed"])
     return state
 
@@ -90,7 +92,15 @@ def status_report(backend, latest_lookup=None) -> dict:
     if found["present"] is None:
         return {"status": "error", "code": 1, "present": None,
                 "message": "Server not reachable, the Contao Manager could not be looked for."}
-    return {"status": "ok", **_state(found, latest_lookup), "phar": found["phar"]}
+    report = {"status": "ok", **_state(found, latest_lookup), "phar": found["phar"]}
+    if report["present"] and report["update_available"] is None:
+        report["message"] = ("Whether an update is available is unknown: "
+                             + ("the installed version could not be read or compared."
+                                if not is_plain_release(report["installed"])
+                                else "the newest version could not be read from download.contao.org."
+                                if report["latest"] is None
+                                else f"the newest version {report['latest']} cannot be compared."))
+    return report
 
 
 # The manager downloads about 25 MB and checks its hash; generous, as for Composer.
@@ -139,6 +149,11 @@ def update(backend, yes: bool = False, latest_lookup=None) -> dict:
     if latest is None:
         return {"status": "error", "code": 1, "changed": False, "phar": phar, "previous": previous,
                 "message": "Could not read the newest version from download.contao.org, nothing was changed."}
+
+    if not (is_plain_release(previous) and is_plain_release(latest)):
+        return {"status": "error", "code": 1, "changed": False, "phar": phar, "previous": previous,
+                "latest": latest, "message": f"Cannot compare {previous} with {latest} (not both x.y.z "
+                                             "releases), nothing was changed."}
 
     result = {"status": "ok", "changed": False, "previous": previous, "installed": previous,
               "latest": latest, "backup": None, "phar": phar}

@@ -353,3 +353,26 @@ class TestManagerCommands:
         server = UpdatingServer(after="1.10.20", answer="Already up-to-date.\n")
         result = self.invoke(tmp_path, ["manager", "update", "--yes"], server)
         assert result.exit_code == 1
+
+
+class TestPreReleasesAreNotJudged:
+    """`is_newer_version` cannot compare a pre-release; that must read as unknown."""
+
+    def test_installed_pre_release(self):
+        state = manager_mod.manager_state(fake_backend(version="1.10.21-RC1"), latest_lookup=lambda: "1.10.21")
+        assert state["update_available"] is None
+
+    def test_latest_pre_release(self):
+        state = manager_mod.manager_state(fake_backend(), latest_lookup=lambda: "1.10.22-RC1")
+        assert state["update_available"] is None
+
+    def test_update_refuses_instead_of_calling_it_current(self):
+        server = UpdatingServer(before="1.10.21-RC1")
+        result = update(server)
+        assert result["status"] == "error"
+        assert not server.wrote()
+
+    def test_status_says_why_the_answer_is_unknown(self):
+        result = manager_mod.status_report(fake_backend(), latest_lookup=lambda: None)
+        assert result["update_available"] is None
+        assert "unknown" in result["message"]

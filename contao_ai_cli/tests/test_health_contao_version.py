@@ -193,3 +193,27 @@ class TestContaoUpdateInHealth:
         line = [l for l in result.output.splitlines() if l.strip().startswith("Contao")][0]
         assert "could not reach Packagist" in line
         assert "up to date" not in line
+
+
+class TestOnlyPlainReleasesAreJudged:
+    """A version that is not exactly x.y.z gets no verdict, in either direction."""
+
+    def test_two_and_four_part_versions_are_unknown(self, tmp_path):
+        for installed in ("5.7", "5.7.19.1"):
+            result, _ = run_health(tmp_path, all_present(installed), releases=RELEASES)
+            contao = json.loads(result.output)["contao"]
+            assert contao["update_available"] is None, installed
+            assert contao["latestPatch"] is None, installed
+            assert contao["newerBranches"] is None, installed
+
+    def test_newest_patch_needs_three_parts(self):
+        assert newest_patch("5.7", RELEASES) is None
+        assert newest_patch("5.7.19.1", RELEASES) is None
+        assert newer_branches("5.7", RELEASES) == []
+
+    def test_text_output_does_not_blame_packagist_for_an_odd_version(self, tmp_path):
+        result, _ = run_health(tmp_path, all_present("5.7"), as_json=False, releases=RELEASES)
+
+        line = [l for l in result.output.splitlines() if l.strip().startswith("Contao")][0]
+        assert "Packagist" not in line
+        assert "up to date" not in line
