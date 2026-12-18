@@ -1,9 +1,11 @@
 """
 contao group — Contao core operations.
 """
+from pathlib import Path
+
 import click
 
-from contao_ai_cli.core import contao_ops
+from contao_ai_cli.core import contao_ops, contao_update, manager as manager_mod, session as session_mod
 from .helpers import _get_backend, _output
 
 
@@ -108,6 +110,68 @@ def automator(ctx, task, as_json):
     """Run contao:automator tasks. TASK is optional (runs all if omitted)."""
     b = _get_backend(ctx.obj.get("session"))
     _output(contao_ops.automator(b, task), as_json or ctx.obj.get("as_json"))
+
+
+def _scope_option(ctx, param, value):
+    scopes = [s.strip() for s in (value or "").split(",") if s.strip()]
+    bad = [s for s in scopes if s not in contao_update.SCOPES]
+    if bad:
+        raise click.BadParameter(f"unknown scope {', '.join(bad)}; known: {', '.join(contao_update.SCOPES)}")
+    return set(scopes)
+
+
+def _plan_text(plan: dict) -> str:
+    """The plan as a person reads it; --json carries every field."""
+    if plan.get("status") == "error":
+        return f"[ERROR] {plan.get('message')}" + (f"\n\n{plan['composer']}" if plan.get("composer") else "")
+    if "id" not in plan:
+        lines = [plan.get("message", "")]
+        sec, contao = plan.get("security"), plan.get("contao") or {}
+        lines.append("security: " + ("not readable" if sec is None else
+                                     f"{sec['findings']} finding(s) in {', '.join(sec['packages']) or 'no package'}"))
+        lines.append(f"contao: {contao.get('installed')} (newest patch {contao.get('latestPatch') or 'unknown'})")
+        return "\n".join(lines)
+    lines = [f"Plan {plan['id']} via {plan['via']}" + (", with dependencies" if plan.get("withDependencies") else "")]
+    lines.append("composer update " + " ".join(plan["list"]))
+    for c in plan["changes"]:
+        lines.append(f"  {c['action']:<9} {c['package']} {c['from'] or ''} -> {c['to'] or ''}")
+    if not plan["changes"]:
+        lines.append("  (no changes)")
+    lines.append(f"fixes: {len(plan['fixes'])}, remaining: {len(plan['remaining'])}")
+    for b in plan["blocked"]:
+        lines.append(f"  blocked {b['package']}: {b['message']}")
+    if plan.get("notReloadable"):
+        lines.append("not from Packagist: " + ", ".join(plan["notReloadable"]))
+    if plan.get("managerUpdate"):
+        lines.append(plan["managerUpdate"]["message"])
+    if plan.get("message"):
+        lines.append(plan["message"])
+    return "\n".join(lines)
+
+
+@contao_group.command("update")
+@click.option("--scope", callback=_scope_option, default="",
+              help="What to update: security, contao, or both (security,contao)")
+@click.option("--package", "packages", multiple=True, help="Update exactly this installed package (repeatable)")
+@click.option("--with-dependencies", is_flag=True,
+              help="Let dependencies move to their newest allowed version too, as the Contao Manager does")
+@click.option("--json", "as_json", is_flag=True)
+@click.pass_context
+def update(ctx, scope, packages, with_dependencies, as_json):
+    """Plan an update of Contao and its packages. Shows the plan, changes nothing."""
+    session_path = ctx.obj.get("session") or session_mod.DEFAULT_SESSION_FILE
+    b = _get_backend(session_path)
+    if not scope and not packages:
+        result = contao_update.situation_report(b)
+    else:
+        result = contao_update.build_plan(b, scope=scope, packages=packages, with_dependencies=with_dependencies)
+        contao_update.add_manager_hint(result, manager_mod.manager_state(b))
+        if result.get("executable"):
+            result["planFile"] = contao_update.save_plan(result, Path(session_path).stem)
+    as_json = as_json or ctx.obj.get("as_json")
+    _output(result if as_json else {"output": _plan_text(result)}, as_json)
+    if result.get("status") == "error":
+        ctx.exit(1)
 
 
 @contao_group.command("setup")
