@@ -67,12 +67,22 @@ def health(ctx, as_json):
         cli_msg += "   up to date"
     click.echo(click.style(cli_msg, fg=cli_color))
 
-    # The Contao our three parts sit on. Stated plainly, without a verdict —
-    # see the CONTAO_CORE_BUNDLE note in helpers.py.
+    # The Contao our three parts sit on, against the newest patch of its branch
+    # (v1.21.0). A newer branch is mentioned, never offered as the update.
     if contao_status["installed"] is None:
         click.echo(click.style("  Contao    unknown (could not read composer)", fg="yellow"))
     else:
-        click.echo(f"  Contao    {contao_status['installed']}")
+        line = f"  Contao    {contao_status['installed']}"
+        if contao_status.get("update_available"):
+            click.echo(click.style(f"{line}   -> update available: {contao_status['latestPatch']}", fg="yellow"))
+        elif contao_status.get("update_available") is False:
+            click.echo(click.style(f"{line}   up to date", fg="green"))
+        elif contao_status.get("newerBranches") is None and str(contao_status["installed"])[:1].isdigit():
+            click.echo(f"{line}   (could not reach Packagist)")
+        else:
+            click.echo(line)
+        if contao_status.get("newerBranches"):
+            click.echo(f"            newer branches: {', '.join(contao_status['newerBranches'])}")
 
     if not core_status["reachable"]:
         reason = core_status.get("reason", "unreachable")

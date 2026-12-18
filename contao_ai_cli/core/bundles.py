@@ -7,7 +7,7 @@ import urllib.request
 from contao_ai_cli.cli.helpers import (
     BACKEND_BUNDLE, CORE_BUNDLE, COMPOSER_TIMEOUT,
     detect_contao_manager, get_installed_package_versions,
-    get_missing_allow_plugins, is_newer_version, set_allow_plugins,
+    get_missing_allow_plugins, is_newer_version, set_allow_plugins, version_tuple,
 )
 from contao_ai_cli.utils.contao_backend import ContaoBackendError, stderr_excerpt
 
@@ -35,18 +35,61 @@ _NO_MINIMAL_CHANGES = '"--minimal-changes" option does not exist'
 _PACKAGE_NAME = re.compile(r"[a-z0-9_.-]+/[a-z0-9_.-]+", re.IGNORECASE)
 
 
-def get_bundle_latest_version(package: str) -> str | None:
-    """Latest stable version from Packagist's /p2/ metadata (the source Composer resolves against)."""
+def get_package_releases(package: str) -> list[str] | None:
+    """Every version Packagist's /p2/ metadata lists for a package, or None when unreachable.
+
+    /p2/ is the source Composer resolves against. None and [] stay apart: "could not
+    look" must never read as "nothing newer".
+    """
     try:
         req = urllib.request.Request(f"https://repo.packagist.org/p2/{package}.json",
                                      headers={"User-Agent": "contao-ai-cli"})
         with urllib.request.urlopen(req, timeout=5) as resp:
             data = json.loads(resp.read())
-        stable = [r["version"] for r in data["packages"][package]
-                  if "version" in r and "dev" not in r["version"]]
-        return stable[0].lstrip("v") if stable else None
+        return [str(r["version"]) for r in data["packages"][package] if "version" in r]
     except Exception:  # noqa: BLE001
         return None
+
+
+def get_bundle_latest_version(package: str) -> str | None:
+    """Latest stable version from Packagist's /p2/ metadata (the source Composer resolves against)."""
+    releases = get_package_releases(package)
+    stable = [v for v in releases or [] if "dev" not in v]
+    return stable[0].lstrip("v") if stable else None
+
+
+# A plain x.y.z tag. Release candidates, betas and dev branches never count as a patch.
+_STABLE_RELEASE = re.compile(r"v?\d+\.\d+\.\d+")
+
+
+def _stable_releases(releases) -> list[str]:
+    return [v.lstrip("v") for v in releases if _STABLE_RELEASE.fullmatch(v)]
+
+
+def newest_patch(version, releases) -> str | None:
+    """The highest stable release on the branch (major.minor) of `version`, or None.
+
+    A newer branch is never the answer: moving from 5.7 to 6.0 is a version jump,
+    not a patch, and reporting it as "update available" would invite one.
+    """
+    current = version_tuple(version)
+    if len(current) < 2:
+        return None
+    same = [v for v in _stable_releases(releases) if version_tuple(v)[:2] == current[:2]]
+    return max(same, key=version_tuple) if same else None
+
+
+def newer_branches(version, releases) -> list[str]:
+    """The newest stable release of every branch above the one `version` is on, oldest first."""
+    current = version_tuple(version)
+    if len(current) < 2:
+        return []
+    best: dict[tuple, str] = {}
+    for v in _stable_releases(releases):
+        branch = version_tuple(v)[:2]
+        if branch > current[:2] and (branch not in best or version_tuple(v) > version_tuple(best[branch])):
+            best[branch] = v
+    return [best[b] for b in sorted(best)]
 
 
 def composer_command(backend, phar_path: str | None) -> str:

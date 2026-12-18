@@ -9,10 +9,12 @@ meant.
 """
 from contao_ai_cli.cli.helpers import (
     BACKEND_BUNDLE, CONTAO_CORE_BUNDLE, CORE_BUNDLE, check_cli_update,
-    detect_contao_manager, get_installed_package_versions, is_newer_version,
+    detect_contao_manager, get_installed_package_versions, is_newer_version, version_tuple,
 )
 from contao_ai_cli.core import backend_bridge as bridge_mod, session as session_mod
-from contao_ai_cli.core.bundles import composer_command, get_bundle_latest_version
+from contao_ai_cli.core.bundles import (
+    composer_command, get_bundle_latest_version, get_package_releases, newer_branches, newest_patch,
+)
 from contao_ai_cli.utils.contao_backend import ContaoBackend, ContaoBackendError
 
 WARNING = (
@@ -41,6 +43,28 @@ def _bridge_state(installed: bool | None, configured: bool) -> str:
     return "unknown"
 
 
+def contao_release_state(installed: str | None) -> dict:
+    """The installed Contao against the newest patch of its branch (v1.21.0).
+
+    `latestPatch` and `update_available` stay null when the installed version cannot
+    be read or compared, or Packagist cannot be reached: an unknown is never "current".
+    A newer branch goes into `newerBranches` only; it is a version jump, not an update.
+    """
+    state = {"installed": installed, "latestPatch": None,
+             "update_available": None, "newerBranches": None}
+    if not version_tuple(installed):
+        return state
+    releases = get_package_releases(CONTAO_CORE_BUNDLE)
+    if releases is None:
+        return state
+    state["newerBranches"] = newer_branches(installed, releases)
+    latest = newest_patch(installed, releases)
+    if latest is not None:
+        state["latestPatch"] = latest
+        state["update_available"] = is_newer_version(latest, installed)
+    return state
+
+
 def collect_status(session_path: str) -> dict:
     """
     Gather the full picture for one session in a single call.
@@ -58,7 +82,7 @@ def collect_status(session_path: str) -> dict:
     # Always present, never omitted: a missing key would read as "no Contao
     # here", which is never the case - only "could not look".
     core_status: dict = {"reachable": False}
-    contao_status: dict = {"installed": None}
+    contao_status: dict = contao_release_state(None)
     backend_status: dict = {"installed": None, "latest": None, "update_available": False}
     # How Composer is reached on this site. Reported because nothing else we ship
     # tells a caller how to install an extension this CLI does not manage, and
@@ -81,7 +105,7 @@ def collect_status(session_path: str) -> dict:
         # incomplete dict (missing CONTAO_CORE_BUNDLE) must not erase a
         # backend-bundle reading that was already made.
         backend_installed = versions[BACKEND_BUNDLE] is not None
-        contao_status = {"installed": versions[CONTAO_CORE_BUNDLE]}
+        contao_status = contao_release_state(versions.get(CONTAO_CORE_BUNDLE))
         latest = get_bundle_latest_version(CORE_BUNDLE)
         core_status = {
             "reachable": True,

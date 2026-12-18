@@ -66,7 +66,8 @@ def test_collect_status_survives_a_missing_session(tmp_path):
                return_value={"current": "0.21.0", "latest": None, "update_available": False}):
         result = collect_status(str(tmp_path / "none.json"))
     assert result["core"]["reachable"] is False
-    assert result["contao"] == {"installed": None}
+    assert result["contao"] == {"installed": None, "latestPatch": None,
+                                "update_available": None, "newerBranches": None}
     assert result["bridge"]["state"] == "unknown"
 
 
