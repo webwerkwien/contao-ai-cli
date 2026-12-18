@@ -166,6 +166,7 @@ so it cannot drift from what the CLI actually offers.
 | `layout` | `create` `delete` `list` `module-add` `module-remove` `read` `update` | Page layouts (theme level) |
 | `listing` | `config` `data` `modules` | Listing module configuration |
 | `mailer` | `test` | Mailer configuration |
+| `manager` | `status` `update` | The Contao Manager's own version; `update` runs its self-update, separate from Contao (v1.21.0) |
 | `member` | `create` `delete` `list` `password` `update` | Front end members |
 | `member-group` | `create` `delete` `list` `read` `update` | Front end member groups — what protected content points at |
 | `module` | `create` `delete` `list` `read` `types` `update` | Front end modules (theme level) |

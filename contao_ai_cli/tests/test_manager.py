@@ -198,3 +198,158 @@ class TestManagerInHealth:
         output = run_health(tmp_path, {"present": False, "installed": None, "latest": None,
                                        "update_available": False}, as_json=False).output
         assert "Manager   not installed" in output
+
+
+# --- manager update -------------------------------------------------------------------
+
+class UpdatingServer:
+    """A server with a manager that `self-update` moves from `before` to `after`."""
+
+    def __init__(self, before="1.10.20", after="1.10.21", answer=None, returncode=0, stderr="",
+                 backup_version="same", phar=PHAR):
+        self.version = before
+        self.before, self.after = before, after
+        self.answer = answer if answer is not None else f"Updated from version {before} to version {after}.\n"
+        self.returncode, self.stderr = returncode, stderr
+        self.backup_version = before if backup_version == "same" else backup_version
+        self.phar = phar
+        self.commands = []
+        self.backend = MagicMock(php_path="php")
+        self.backend.run_raw.side_effect = self.run_raw
+
+    def run_raw(self, command, **kwargs):
+        self.commands.append(command)
+        if "self-update" in command:
+            if self.returncode == 0:
+                self.version = self.after
+            return {"returncode": self.returncode, "stdout": self.answer, "stderr": self.stderr}
+        if "-old.phar.php" in command:
+            out = f"Contao Manager {self.backup_version}\n" if self.backup_version else ""
+            return {"returncode": 0, "stdout": out, "stderr": ""}
+        out = f"phar={self.phar}\nContao Manager {self.version}\n" if self.phar else ""
+        return {"returncode": 0, "stdout": out, "stderr": ""}
+
+    def wrote(self):
+        return any("self-update" in c for c in self.commands)
+
+
+def update(server, yes=True, latest="1.10.21"):
+    return manager_mod.update(server.backend, yes=yes, latest_lookup=lambda: latest)
+
+
+class TestManagerUpdate:
+    def test_success_reads_the_new_version_back(self):
+        server = UpdatingServer()
+        result = update(server)
+        assert result["status"] == "ok"
+        assert result["changed"] is True
+        assert (result["previous"], result["installed"], result["latest"]) == ("1.10.20", "1.10.21", "1.10.21")
+        assert result["backup"] == "contao-manager/contao-manager-old.phar.php"
+        assert any("self-update --no-interaction" in c for c in server.commands)
+
+    def test_the_backup_counts_only_when_it_holds_the_previous_version(self):
+        # A copy left by an earlier update is still there when this one did not make one.
+        result = update(UpdatingServer(backup_version="1.10.19"))
+        assert result["backup"] is None
+        assert update(UpdatingServer(backup_version=None))["backup"] is None
+
+    def test_already_current_runs_nothing(self):
+        server = UpdatingServer(before="1.10.21")
+        result = update(server)
+        assert result["status"] == "ok"
+        assert result["changed"] is False
+        assert not server.wrote()
+
+    def test_the_hour_long_cache_is_an_error_not_ok(self):
+        server = UpdatingServer(after="1.10.20", answer="Already up-to-date.\n")
+        result = update(server)
+        assert result["status"] == "error"
+        assert result["changed"] is False
+        assert "hour" in result["message"]
+
+    def test_php_too_old_passes_the_managers_message_through(self):
+        reason = "Your server does not meet the requirements of the next Contao Manager version."
+        server = UpdatingServer(answer="", returncode=1, stderr=f"\n  In UpdateCommand.php line 40:\n\n  {reason}\n")
+        result = update(server)
+        assert result["status"] == "error"
+        assert reason in result["message"]
+        assert result["changed"] is False
+        assert result["installed"] == "1.10.20"
+
+    def test_success_needs_the_new_version_not_the_exit_code(self):
+        server = UpdatingServer(after="1.10.20", answer="Updated from version 1.10.20 to version 1.10.21.\n")
+        result = update(server)
+        assert result["status"] == "error"
+
+    def test_no_manager_is_said_plainly_and_nothing_is_offered(self):
+        server = UpdatingServer(phar=None)
+        result = update(server)
+        assert result["status"] == "error"
+        assert "No Contao Manager" in result["message"]
+        assert "install" not in result["message"].lower()
+        assert not server.wrote()
+
+    def test_without_yes_nothing_is_written(self):
+        server = UpdatingServer()
+        result = update(server, yes=False)
+        assert result["status"] == "ok"
+        assert result["changed"] is False
+        assert result["dryRun"] is True
+        assert "--yes" in result["message"]
+        assert not server.wrote()
+
+    def test_unknown_newest_version_changes_nothing(self):
+        server = UpdatingServer()
+        result = update(server, latest=None)
+        assert result["status"] == "error"
+        assert not server.wrote()
+
+    def test_unreadable_installed_version_changes_nothing(self):
+        server = UpdatingServer(before=None)
+        server.version = None
+        server.run_raw = lambda command, **kw: {"returncode": 0, "stdout": f"phar={PHAR}\n", "stderr": ""}
+        server.backend.run_raw.side_effect = server.run_raw
+        result = update(server)
+        assert result["status"] == "error"
+
+    def test_unreachable_server(self):
+        backend = MagicMock(php_path="php")
+        backend.run_raw.side_effect = ContaoBackendError("ssh: connect to host")
+        result = manager_mod.update(backend, yes=True, latest_lookup=lambda: "1.10.21")
+        assert result["status"] == "error"
+        assert "not reachable" in result["message"]
+
+
+class TestManagerCommands:
+    def invoke(self, tmp_path, args, server):
+        from contao_ai_cli.contao_cli import cli
+        session_path = tmp_path / "shop.json"
+        session_path.write_text(json.dumps(BASE_SESSION), encoding="utf-8")
+        with patch("contao_ai_cli.cli.cli_manager._get_backend", return_value=server.backend), \
+             patch("contao_ai_cli.core.manager.latest_version", return_value="1.10.21"):
+            return CliRunner().invoke(cli, ["--session", str(session_path), "--json", *args])
+
+    def test_status(self, tmp_path):
+        result = self.invoke(tmp_path, ["manager", "status"], UpdatingServer())
+        assert result.exit_code == 0, result.output
+        payload = json.loads(result.output)
+        assert payload["installed"] == "1.10.20"
+        assert payload["update_available"] is True
+        assert payload["phar"] == PHAR
+
+    def test_update_without_yes_only_shows(self, tmp_path):
+        server = UpdatingServer()
+        result = self.invoke(tmp_path, ["manager", "update"], server)
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["dryRun"] is True
+        assert not server.wrote()
+
+    def test_update_with_yes(self, tmp_path):
+        result = self.invoke(tmp_path, ["manager", "update", "--yes"], UpdatingServer())
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["installed"] == "1.10.21"
+
+    def test_a_failed_update_exits_non_zero(self, tmp_path):
+        server = UpdatingServer(after="1.10.20", answer="Already up-to-date.\n")
+        result = self.invoke(tmp_path, ["manager", "update", "--yes"], server)
+        assert result.exit_code == 1

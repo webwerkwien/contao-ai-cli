@@ -12,7 +12,7 @@ import shlex
 import urllib.request
 
 from contao_ai_cli.cli.helpers import MANAGER_PHAR_CANDIDATES, is_newer_version
-from contao_ai_cli.utils.contao_backend import ContaoBackendError
+from contao_ai_cli.utils.contao_backend import ContaoBackendError, stderr_excerpt
 
 # The channel the manager's own self-update reads for a release build.
 VERSION_URL = "https://download.contao.org/contao-manager/stable/contao-manager.version"
@@ -67,7 +67,10 @@ def manager_state(backend, latest_lookup=None) -> dict:
     failed must not read as "current". Without a manager it is false -- there is
     nothing to update.
     """
-    found = locate(backend)
+    return _state(locate(backend), latest_lookup)
+
+
+def _state(found: dict, latest_lookup=None) -> dict:
     state = {"present": found["present"], "installed": found["installed"],
              "latest": None, "update_available": None}
     if found["present"] is False:
@@ -79,3 +82,102 @@ def manager_state(backend, latest_lookup=None) -> dict:
     if state["installed"] and state["latest"]:
         state["update_available"] = is_newer_version(state["latest"], state["installed"])
     return state
+
+
+def status_report(backend, latest_lookup=None) -> dict:
+    """`manager status`: the state from `health`, with the phar it was read from."""
+    found = locate(backend)
+    if found["present"] is None:
+        return {"status": "error", "code": 1, "present": None,
+                "message": "Server not reachable, the Contao Manager could not be looked for."}
+    return {"status": "ok", **_state(found, latest_lookup), "phar": found["phar"]}
+
+
+# The manager downloads about 25 MB and checks its hash; generous, as for Composer.
+SELF_UPDATE_TIMEOUT = 300
+
+
+def backup_path(phar: str) -> str:
+    """Where `self-update` leaves the old phar: the manager's config directory, `-old` added."""
+    name = phar.rsplit("/", 1)[-1]
+    for extension in (".phar.php", ".phar"):
+        if name.endswith(extension):
+            return f"contao-manager/{name[:-len(extension)]}-old{extension}"
+    return f"contao-manager/{name}-old"
+
+
+def _backup_version(backend, path: str) -> str | None:
+    php = shlex.quote(backend.php_path)
+    try:
+        out = backend.run_raw(f"[ -f {shlex.quote(path)} ] && {php} {shlex.quote(path)} --version --no-ansi 2>&1; true",
+                              check=False)["stdout"]
+    except ContaoBackendError:
+        return None
+    return parse_version(out)
+
+
+def update(backend, yes: bool = False, latest_lookup=None) -> dict:
+    """`manager update`: the manager's own `self-update`, then the version read back.
+
+    Success is the new version reading back, not the exit code: `self-update` exits 0
+    with "Already up-to-date." while its cached newest version (kept up to an hour)
+    is behind. Without `yes` nothing is run on the server.
+    """
+    found = locate(backend)
+    if found["present"] is None:
+        return {"status": "error", "code": 1, "changed": False,
+                "message": "Server not reachable, nothing was changed."}
+    if not found["present"]:
+        return {"status": "error", "code": 1, "changed": False,
+                "message": "No Contao Manager on this site, so there is nothing to update. "
+                           "Composer is used directly here."}
+    phar, previous = found["phar"], found["installed"]
+    if previous is None:
+        return {"status": "error", "code": 1, "changed": False, "phar": phar,
+                "message": f"The version of {phar} could not be read, nothing was changed."}
+    latest = (latest_lookup or latest_version)()
+    if latest is None:
+        return {"status": "error", "code": 1, "changed": False, "phar": phar, "previous": previous,
+                "message": "Could not read the newest version from download.contao.org, nothing was changed."}
+
+    result = {"status": "ok", "changed": False, "previous": previous, "installed": previous,
+              "latest": latest, "backup": None, "phar": phar}
+    if not is_newer_version(latest, previous):
+        return {**result, "message": f"Contao Manager {previous} is up to date."}
+    if not yes:
+        return {**result, "dryRun": True,
+                "message": f"Would update the Contao Manager {previous} -> {latest} with its own "
+                           "self-update. Contao, its packages and the database are not touched. "
+                           "Nothing was changed; run again with --yes."}
+
+    php = shlex.quote(backend.php_path)
+    try:
+        run = backend.run_raw(f"{php} {shlex.quote(phar)} self-update --no-interaction --no-ansi",
+                              timeout=SELF_UPDATE_TIMEOUT, check=False)
+    except ContaoBackendError as e:
+        return {**result, "status": "error", "code": 1, "installed": None,
+                "message": f"self-update did not finish ({e}). Read the version with "
+                           "`manager status` before trying again."}
+
+    after = locate(backend)["installed"]
+    backup = backup_path(phar)
+    output = "\n".join(part for part in (run["stdout"].strip(), run["stderr"].strip()) if part)
+    result.update(installed=after, changed=after is not None and after != previous,
+                  backup=backup if _backup_version(backend, backup) == previous else None)
+
+    if after == latest:
+        return {**result, "message": f"Contao Manager updated from {previous} to {after}."}
+    failed = {**result, "status": "error", "code": 1}
+    if output:
+        failed["stderr"] = output
+    if run["returncode"] != 0:
+        failed["message"] = f"self-update failed: {stderr_excerpt(output)}"
+    elif "Already up-to-date" in output and after == previous:
+        failed["message"] = (f"The Contao Manager answered \"Already up-to-date\" although {latest} is "
+                             "out: it keeps the newest version it saw for up to an hour. Nothing was "
+                             "changed; try again later.")
+    elif after is None:
+        failed["message"] = "self-update finished, but the manager's version could not be read back."
+    else:
+        failed["message"] = f"self-update finished, but the manager reports {after}, not {latest}."
+    return failed
