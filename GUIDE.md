@@ -443,6 +443,10 @@ contao-ai-cli --session my-site --json manager update          # shows what woul
 contao-ai-cli --session my-site --json manager update --yes    # after the user said yes
 ```
 
+`manager status` answers the four keys of `health`'s `manager` plus `phar`. Its `status: ok`
+means the server could be looked at, not that the manager is current: read
+`update_available`, and when it is `null`, `message` says why the answer is unknown.
+
 `manager update` runs the manager's own `self-update`, which checks the PHP requirement of
 the new version, keeps the old file and verifies the download. Contao, its packages and the
 database are not touched. The answer:
