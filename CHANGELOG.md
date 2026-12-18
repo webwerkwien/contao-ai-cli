@@ -4,6 +4,25 @@ All notable changes to this project are documented here. The project adheres to 
 
 This file was reconstructed from the git history and the GitHub releases on 2026-08-24, so entries before that date describe what the tags contain rather than what was written at release time.
 
+## v1.21.0 - 2026-12-18
+
+Works with the same core versions as v1.20.1; nothing new needs contao-ai-core-bundle.
+
+### Added
+
+- **`health` names the newest Contao patch** of the installed branch: `contao.latestPatch`,
+  `contao.update_available` and `contao.newerBranches` beside `contao.installed`. A newer
+  branch is listed apart and never counts as an update. When Packagist cannot be reached,
+  the fields are `null`, never "current".
+- **`health` reports the Contao Manager's own version** in a new `manager` key (`present`,
+  `installed`, `latest`, `update_available`). A newer version shows up in `nextSteps` as an
+  optional `manager update --yes`.
+- **`manager status` and `manager update [--yes]`.** `manager update` runs the Contao
+  Manager's own self-update, separate from Contao, and reports success only when the new
+  version reads back. Without `--yes` it only shows what would happen.
+- The guide has a new section "Updating Contao": the order of an update through Composer
+  and four traps to avoid.
+
 ## v1.20.1 - 2026-11-20
 
 Works with the same core versions as v1.20.0.

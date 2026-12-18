@@ -138,6 +138,11 @@ could not tell; it never updates
 Contao itself — if a bundle release needs a newer Contao, update Contao first. Set `CONTAO_AI_CLI_NO_UPDATE_CHECK=1` to turn the check off
 (CI, cron).
 
+`health` also names the newest Contao patch of the installed branch (`contao.latestPatch`)
+and the Contao Manager's own version (`manager`). `manager update` updates the Contao Manager
+on its own, separate from Contao. How to update Contao itself, step by step, is in
+`GUIDE.md`, "Updating Contao".
+
 ## Available command groups
 
 Full CRUD needs [contao-ai-core-bundle](https://github.com/webwerkwien/contao-ai-core-bundle)

@@ -275,6 +275,59 @@ generic write for foreign tables.
 > back-end module of the catalog stops working too. v4 (`catalog-manager-bundle`) does not
 > have this. Seen on Contao 5.7.15 with DBAL 4.4.5.
 
+### Updating Contao (v1.21.0)
+
+There is no `contao update` command yet. Until there is, an update of Contao or of the
+packages around it goes through Composer, with the command `health` reports. **What is
+updated, and when, is the user's decision** — security fixes only, the newest Contao patch,
+or named packages. Do not widen it on your own. The order:
+
+1. **Look.** `health --json` answers `contao.latestPatch` and `contao.update_available`
+   (the newest patch of the installed branch), `contao.newerBranches` (a version jump —
+   only on the user's explicit wish, never as part of an update), `manager` (the Contao
+   Manager's own version) and `composer.command`. `<composer.command> audit` lists known
+   vulnerabilities of the installed packages.
+2. **The Contao Manager first, and on its own.** If `manager.update_available` is true,
+   offer `manager update` (it shows what it would do), then run `manager update --yes`
+   after a yes. It swaps one file and brings a newer Composer along; Contao, its packages
+   and the database stay as they are. Never in the same step as Contao.
+3. **Backup.** `backup create`, and copy `composer.json` and `composer.lock` aside, to a
+   folder the web server does not serve. Contao deletes older backups in `var/backups` by
+   its own retention rules, so copy the dump there too if it has to last. `vendor/` is not
+   needed: it is rebuilt from `composer.lock`.
+4. **Dry run with an explicit package list:**
+   `<composer.command> update 'contao/*' --no-interaction --dry-run`. Read the `Upgrading`
+   lines, not the summary.
+5. **Ask the user**, with each package and its old and new version from the dry run.
+6. **Maintenance mode on:** `contao maintenance status`, then `contao maintenance enable`.
+   If it was already on, it stays on afterwards.
+7. **Update:** the same command without `--dry-run`, output read in full.
+8. **Migrate:** `contao migrate --dry-run`, then `contao migrate`. Then `cache clear`.
+9. **Maintenance mode off** (`contao maintenance disable`) — unless Composer or the
+   migration failed: then leave it on, tell the user, and name the backup.
+10. **Check:** the site's main pages (status and title), `health` and `audit` again.
+
+Four traps, each seen in practice:
+
+- **Composer can leave a package where it is, without an error.** A partial update that
+  needs a newer dependency outside the list resolves to the old version and exits 0. Compare
+  the dry run's `Upgrading` lines with your list: a package without a line did not move.
+  `<composer.command> why-not <package> <version>` names what holds it back; add that
+  package to the list and run the dry run again. The same goes for `contao/core-bundle`
+  staying below `contao.latestPatch`.
+- **Packages released together go together.** Some projects split one release into
+  several packages that require each other in exactly the same version (`self.version`),
+  e.g. `scheb/2fa-bundle` and `scheb/2fa-backup-code`. Name all of them (`'scheb/2fa-*'`),
+  or Composer refuses or moves none.
+- **Hold the branch.** Where `composer.json` allows the next minor, a package of the list
+  can jump to it while its siblings stay — a mixed state. Pin the branch in the list:
+  `'symfony/http-kernel:7.4.*'`. A move to the next minor is a step of its own.
+- **Never `composer update` without a package list,** and not with `-W`
+  (`--with-all-dependencies`) either: both move everything `composer.json` allows, dozens
+  of packages where a fix needed two. Quote patterns such as `'contao/*'`: a Contao root
+  often has a `contao/` folder, and an unquoted pattern is expanded by the shell into its
+  file names.
+
 ### `self-update`
 
 Reinstalls contao-ai-cli itself at the newest tag via pipx:
@@ -358,6 +411,54 @@ See "Installing an extension this CLI does not manage" below.
 > right route. Or a manager phar whose config directory is missing, where plain Composer
 > writes into `composer.json` past the manager. Unlike `bundle install`, which is caught a
 > step later by its allow-plugins check, this advice has nothing behind it.
+
+### `health --json`: `contao` (extended in v1.21.0)
+
+| key | meaning |
+|---|---|
+| `installed` | the installed `contao/core-bundle`, or `null` when it could not be read |
+| `latestPatch` | the newest stable release on the installed branch (major.minor), from Packagist |
+| `update_available` | `true` when `latestPatch` is newer than `installed`. **`null` means unknown** (Packagist not reached, version not comparable), never "current" |
+| `newerBranches` | the newest release of each branch above the installed one, oldest first. A version jump, never counted as an update. `null` when unknown |
+
+### `health --json` has a `manager` key (new in v1.21.0)
+
+The Contao Manager's own version, separate from Contao.
+
+| key | meaning |
+|---|---|
+| `present` | `true` / `false`; **`null` means the server could not be looked at** |
+| `installed` | the version the manager phar reports, or `null` when it cannot be read |
+| `latest` | the newest release on the manager's stable channel, or `null` when unreachable |
+| `update_available` | `true` / `false`; `null` when either side is unknown. `false` without a manager |
+
+When it is `true`, `nextSteps` lists `manager update --yes` as an optional step — without a
+database backup in front of it, because nothing but the manager's own file changes.
+
+### `manager status` and `manager update [--yes]` (v1.21.0)
+
+```bash
+contao-ai-cli --session my-site --json manager status
+contao-ai-cli --session my-site --json manager update          # shows what would happen
+contao-ai-cli --session my-site --json manager update --yes    # after the user said yes
+```
+
+`manager update` runs the manager's own `self-update`, which checks the PHP requirement of
+the new version, keeps the old file and verifies the download. Contao, its packages and the
+database are not touched. The answer:
+
+| key | meaning |
+|---|---|
+| `status` | `ok` only when the new version **reads back** from the server, not on the exit code alone |
+| `changed` / `previous` / `installed` / `latest` | what moved; `installed` is read after the run |
+| `backup` | the old phar (`contao-manager/<name>-old.phar.php`), only when it holds the previous version |
+| `dryRun` | `true` without `--yes`; nothing was run on the server |
+| `stderr` | on an error, the manager's whole output |
+
+Two answers that are not a fault of the site: "Already up-to-date" while `latest` is newer
+— the manager keeps the newest version it saw for up to an hour, so try again later — and
+the PHP requirement of the new version not being met, passed through in `message`. Without
+a manager the command says so and does nothing else.
 
 ## Step 3: Use JSON output for machine-readable results
 
