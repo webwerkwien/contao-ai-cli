@@ -28,7 +28,7 @@ EXTENDED_DIRS = ("templates", "config", "src", "contao")
 # PHP read from stdin (`php -- args`): line endings do not matter to PHP, and the code
 # needs no shell quoting.
 _CHECK_PHP = r"""<?php
-[, $root, $dir, $publicDir] = $argv;
+[, $root, $dir, $publicDir] = $argv; $dirs = array_filter(explode(',', $argv[4] ?? ''));
 $target = str_starts_with($dir, '/') ? $dir : $root.'/'.$dir;
 $probe = rtrim($target, '/'); $rest = '';
 while ($probe !== '' && $probe !== '/' && !file_exists($probe)) { $rest = '/'.basename($probe).$rest; $probe = dirname($probe); }
@@ -36,7 +36,15 @@ $real = realpath($probe === '' ? '/' : $probe);
 $resolved = $real === false ? null : rtrim($real, '/').$rest;
 $inside = function ($base) use ($resolved) { $b = realpath($base); return $b !== false && $resolved !== null && ($resolved === $b || str_starts_with($resolved.'/', rtrim($b, '/').'/')); };
 $largest = 0; foreach (glob($root.'/var/backups/*.sql.gz') ?: [] as $f) { $largest = max($largest, (int) filesize($f)); }
+// the archives of the extended and full levels need room too: their uncompressed size is the bound
+$archive = 0;
+foreach ($dirs as $d) {
+  if (!is_dir($root.'/'.$d)) continue;
+  $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root.'/'.$d, FilesystemIterator::SKIP_DOTS));
+  foreach ($it as $f) { if ($f->isFile() && !$f->isLink()) $archive += $f->getSize(); }
+}
 echo json_encode([
+  'archiveBytes' => $archive,
   'resolved' => $resolved, 'exists' => is_dir($target), 'existingParent' => $real,
   'isDir' => $real !== false && is_dir($real),
   'writable' => $real !== false && is_writable($real),
@@ -102,11 +110,16 @@ def suggest_location(backend) -> str:
     return "../private/contao-ai-backups" if "private" in out else "var/contao-ai-backups"
 
 
-def check_location(backend, directory: str, public: str | None = None) -> dict:
+def archive_dirs(level: str) -> list[str]:
+    return [] if level == "basic" else list(EXTENDED_DIRS) + (["files"] if level == "full" else [])
+
+
+def check_location(backend, directory: str, public: str | None = None, level: str = "basic") -> dict:
     """{"ok": bool, "problems": [...], ...}: whether `directory` can take the backup."""
     if not directory:
         return {"ok": False, "problems": ["No backup folder set."]}
-    facts = _php(backend, _CHECK_PHP, backend.contao_root, directory, public or public_dir(backend))
+    facts = _php(backend, _CHECK_PHP, backend.contao_root, directory, public or public_dir(backend),
+                 ",".join(archive_dirs(level)), timeout=BACKUP_TIMEOUT)
     if facts is None:
         return {"ok": False, "problems": ["The backup folder could not be checked on the server."]}
     problems = []
@@ -121,7 +134,7 @@ def check_location(backend, directory: str, public: str | None = None) -> dict:
         problems.append(f"{directory} is the Contao root itself; use a subfolder.")
     if not facts.get("writable"):
         problems.append(f"{directory} is not writable (checked: {facts.get('existingParent')}).")
-    required = max(2 * int(facts.get("largestDump") or 0), MIN_FREE)
+    required = max(2 * int(facts.get("largestDump") or 0), MIN_FREE) + int(facts.get("archiveBytes") or 0)
     free = facts.get("free")
     if free is None:
         problems.append("Free space could not be read.")
@@ -135,7 +148,7 @@ def create(backend, directory: str, level: str = "basic") -> dict:
     """Make the backup and read it back. {"status": "ok"|"error", ...}; nothing else is changed."""
     if level not in LEVELS:
         raise ValueError(f"unknown backup level {level!r}")
-    check = check_location(backend, directory)
+    check = check_location(backend, directory, level=level)
     if not check["ok"]:
         return {"status": "error", "stage": "location", "problems": check["problems"],
                 "message": "Backup folder not usable: " + " ".join(check["problems"])}
@@ -148,7 +161,7 @@ def create(backend, directory: str, level: str = "basic") -> dict:
     if not re.fullmatch(r"[A-Za-z0-9_.-]+\.sql\.gz", name):
         return {"status": "error", "stage": "database", "message": f"Unexpected backup name {name!r}."}
     stamp = re.sub(r"\D", "", name)[-14:] or "now"
-    dirs = list(EXTENDED_DIRS) + (["files"] if level == "full" else [])
+    dirs = archive_dirs(level)
     target = f"{check['resolved'].rstrip('/')}/contao-ai-{stamp}"
     copied = _php(backend, _COPY_PHP, backend.contao_root, target, name, level, ",".join(dirs), timeout=BACKUP_TIMEOUT)
     if copied is None:

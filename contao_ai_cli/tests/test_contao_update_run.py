@@ -5,6 +5,7 @@ every failure point can be checked for what it leaves behind.
 """
 import datetime
 import json
+import re
 from unittest.mock import MagicMock
 
 import pytest
@@ -36,6 +37,8 @@ class Site:
         self.locked = False
         self.lock_info = ""
         self.task_running = False
+        self.owner = None
+        self.released = []
         self.fail = fail
         self.writes = []  # every command that changes something
         self.backend = MagicMock(php_path="php", contao_root="/srv/site")
@@ -47,8 +50,8 @@ class Site:
         mp = monkeypatch
         mp.setattr(contao_update, "read_situation", self.situation)
         mp.setattr(contao_update, "_dry_run", lambda backend, composer, items, w: self.dry)
-        mp.setattr(update_backup, "check_location", lambda b, d: {"ok": not fail.get("location"),
-                                                                   "problems": ["not writable"]})
+        mp.setattr(update_backup, "check_location", lambda b, d, level="basic": {
+            "ok": not fail.get("location"), "problems": ["not writable"]})
         mp.setattr(update_backup, "create", self.create_backup)
         mp.setattr(site_check, "snapshot", self.snapshot)
         mp.setattr(site_check, "log_state", lambda b: {"files": {}, "errors": []})
@@ -63,6 +66,8 @@ class Site:
                 "pendingMigrations": {"migrations": [], "schema": []}, "php": "8.4", "composerVersion": "2.9"}
 
     def create_backup(self, backend, directory, level):
+        if self.fail.get("connection") == "backup":
+            raise ContaoBackendError("SSH command timed out after 900s")
         if self.fail.get("backup"):
             return {"status": "error", "message": "disk full"}
         self.writes.append("backup")
@@ -78,15 +83,22 @@ class Site:
     # -- the shell -----------------------------------------------------------------------------
     def run_raw(self, command, **kwargs):
         out, rc = "", 0
+        if command.startswith("cp ") and self.fail.get("restore"):
+            self.writes.append("restore failed")
+            return {"returncode": 1, "stdout": "", "stderr": "cp: no such file"}
         if command.startswith("if mkdir var/contao-ai-update.lock"):
             if self.locked:
                 out = "HELD\n" + self.lock_info
             else:
-                self.locked, self.lock_info, out = True, "0123456789ab 2026-12-18T10:00:00Z\nstart", "ACQUIRED"
+                self.owner = re.search(r"echo ACQUIRED-([0-9a-f]+)", command).group(1)
+                self.locked, self.lock_info, out = True, "0123456789ab 2026-12-18T10:00:00Z\nstart", f"ACQUIRED-{self.owner}"
         elif "contao-ai-update.lock/step" in command and command.startswith("[ -d"):
             pass
-        elif command.startswith("rm -f var/contao-ai-update.lock"):
-            self.locked = False
+        elif "rmdir var/contao-ai-update.lock" in command:
+            m = re.search(r'= ([0-9a-f]+) \]', command)
+            if m is None or m.group(1) == self.owner:
+                self.locked = False
+                self.released.append(m.group(1) if m else "forced")
         elif "contao-manager/task.json" in command:
             out = "RUNNING" if self.task_running else ""
         elif " update " in command and "--no-install" in command:
@@ -111,6 +123,8 @@ class Site:
 
     def run(self, command, **kwargs):
         if command == "contao:maintenance-mode --format=json":
+            if self.fail.get("maintenance_unknown"):
+                raise ContaoBackendError("timed out")
             return {"stdout": json.dumps({"enabled": self.maintenance}), "returncode": 0}
         if command == "contao:maintenance-mode enable":
             self.writes.append("maintenance on")
@@ -385,3 +399,46 @@ class TestSettings:
         assert json.loads(result.output)["update"] == {"backupDir": "../private/b", "scope": ["security"]}
         assert planned == [] and executed == []
         assert json.loads(open(path, encoding="utf-8").read())["update"]["backupDir"] == "../private/b"
+
+
+class TestReviewFixes:
+    def test_a_timeout_during_the_database_backup_keeps_the_lock(self, monkeypatch):
+        site = Site(monkeypatch, connection="backup")
+        report = run(site)
+        assert report["stage"] == "backup" and report["lockKept"] is True and site.locked
+        assert "backup may still be running" in report["message"] and site.writes == []
+
+    def test_a_failed_restore_of_composer_lock_keeps_the_lock(self, monkeypatch):
+        site = Site(monkeypatch, resolve_to="v7.4.28", restore=True)
+        report = run(site)
+        assert report["stage"] == "resolve" and report["lockKept"] is True and site.locked
+        assert "did not succeed" in report["message"]
+
+    def test_a_run_removes_only_its_own_lock(self, monkeypatch):
+        site = Site(monkeypatch)
+        run(site)
+        assert site.released == [site.owner]
+
+    def test_a_lock_made_by_someone_else_meanwhile_is_left(self, monkeypatch):
+        site = Site(monkeypatch)
+        original = site.run_raw
+
+        def swap_owner(command, **kwargs):
+            result = original(command, **kwargs)
+            if command.startswith("composer install"):
+                site.owner = "ffffffffffffffff"  # the lock was removed and made again by another run
+            return result
+        site.backend.run_raw.side_effect = swap_owner
+        run(site)
+        assert site.locked and site.released == []
+
+    def test_unknown_maintenance_state_stops_before_anything_changes(self, monkeypatch):
+        site = Site(monkeypatch, maintenance_unknown=True)
+        report = run(site)
+        assert report["stage"] == "backup" and site.writes == [] and not site.locked
+        assert "could not be read" in report["message"]
+
+    def test_unknown_maintenance_state_is_fine_when_it_is_deselected(self, monkeypatch):
+        site = Site(monkeypatch, maintenance_unknown=True)
+        report = run(site, maintenance=False)
+        assert report["status"] == "ok" and "maintenance on" not in site.writes

@@ -23,6 +23,7 @@ instead of starting another.
 import datetime
 import json
 import re
+import secrets
 import shlex
 
 from contao_ai_cli.core import contao_update, resolver, site_check, update_backup
@@ -32,7 +33,7 @@ from contao_ai_cli.utils.contao_backend import ContaoBackendError
 LOCK_DIR = "var/contao-ai-update.lock"
 PLAN_MAX_AGE = datetime.timedelta(hours=24)
 # Steps before Composer runs: a failure here has changed nothing, so the lock may go.
-SAFE_STEPS = ("start", "recheck", "backup")
+SAFE_STEPS = ("start", "recheck", "backup-check")
 NO_INSTALL_TIMEOUT = 600
 INSTALL_TIMEOUT = 900
 
@@ -41,14 +42,19 @@ INSTALL_TIMEOUT = 900
 
 
 def acquire_lock(backend, plan_id: str) -> dict:
-    """{"acquired": True} or {"acquired": False, "started", "planId", "step"} of the run holding it."""
+    """{"acquired": True, "token"} or {"acquired": False, "started", "planId", "step"} of the run holding it.
+
+    The token is this run's own: the lock is only removed while it still holds it, so a run
+    never removes a lock that someone else has made since.
+    """
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    token = secrets.token_hex(8)
     out = backend.run_raw(
         f"if mkdir {LOCK_DIR} 2>/dev/null; then echo {shlex.quote(plan_id)} {stamp} > {LOCK_DIR}/info;"
-        f" echo start > {LOCK_DIR}/step; echo ACQUIRED;"
+        f" echo {token} > {LOCK_DIR}/owner; echo start > {LOCK_DIR}/step; echo ACQUIRED-{token};"
         f" else echo HELD; cat {LOCK_DIR}/info {LOCK_DIR}/step 2>/dev/null; fi", check=False)["stdout"]
-    if "ACQUIRED" in out:
-        return {"acquired": True}
+    if out.strip().splitlines()[:1] == [f"ACQUIRED-{token}"]:
+        return {"acquired": True, "token": token}
     lines = out.split("HELD", 1)[-1].split()
     return {"acquired": False, "planId": lines[0] if lines else None, "started": lines[1] if len(lines) > 1 else None,
             "step": lines[2] if len(lines) > 2 else None}
@@ -60,8 +66,12 @@ def mark_step(backend, step: str) -> None:
         backend.run_raw(f"[ -d {LOCK_DIR} ] && echo {step} > {LOCK_DIR}/step", check=False)
 
 
-def release_lock(backend) -> None:
-    backend.run_raw(f"rm -f {LOCK_DIR}/info {LOCK_DIR}/step && rmdir {LOCK_DIR}", check=False)
+def release_lock(backend, token: str | None = None) -> None:
+    """Remove the lock -- with a token only while it is still this run's (--release-lock has none)."""
+    remove = f"rm -f {LOCK_DIR}/info {LOCK_DIR}/step {LOCK_DIR}/owner && rmdir {LOCK_DIR}"
+    if token is not None and re.fullmatch(r"[0-9a-f]+", token):
+        remove = f'[ "$(cat {LOCK_DIR}/owner 2>/dev/null)" = {token} ] && {{ {remove}; }}'
+    backend.run_raw(remove, check=False)
 
 
 def manager_task_running(backend) -> bool:
@@ -182,14 +192,17 @@ def execute(backend, plan: dict, *, backup_dir: str, backup_level: str = "basic"
         # A timeout does not stop the command on the server: once Composer has been started
         # the lock stays, so that nothing starts beside a run that may still be going on.
         if progress["step"] in SAFE_STEPS:
-            release_lock(backend)
+            release_lock(backend, held["token"])
             return {**report, "stage": progress["step"],
                     "message": f"Stopped before anything was changed: {e}"}
+        what = ("The database backup may still be running on the server; nothing else was changed."
+                if progress["step"] == "backup" else
+                "Composer or the migration may still be running on the server, and the maintenance mode may be on.")
         return {**report, "stage": progress["step"], "lockKept": True,
-                "message": f"The connection failed during step {progress['step']!r}: {e}. Composer or the "
-                           f"migration may still be running on the server, and the maintenance mode may be on. "
+                "message": f"The connection failed during step {progress['step']!r}: {e}. {what} "
                            f"The lock stays. Check the site, then `{_cli(session)} contao update --release-lock`."}
-    release_lock(backend)
+    if not result.get("lockKept"):
+        release_lock(backend, held["token"])
     return result
 
 
@@ -217,8 +230,8 @@ def _run(backend, plan, report, progress, backup_dir, backup_level, check_urls, 
     plan = {**plan, "lockedBefore": resolver.locked_versions(situation["lock"])}
 
     # 3. backup folder, pages, log, backup
-    step("backup")
-    location = update_backup.check_location(backend, backup_dir)
+    step("backup-check")
+    location = update_backup.check_location(backend, backup_dir, level=backup_level)
     if not location["ok"]:
         return {**report, "stage": "backup", "message": "Backup folder not usable, nothing was changed: "
                                                         + " ".join(location["problems"])}
@@ -226,6 +239,10 @@ def _run(backend, plan, report, progress, backup_dir, backup_level, check_urls, 
     log_before = site_check.log_state(backend)
     was_on = maintenance_enabled(backend)
     report["maintenance"]["before"] = was_on
+    if maintenance and was_on is None:
+        return {**report, "stage": "backup", "message": "The state of the maintenance mode could not be read, so "
+                                                        "it cannot be switched on safely. Nothing was changed."}
+    step("backup")
     backup = update_backup.create(backend, backup_dir, backup_level)
     report["backup"] = backup
     if backup["status"] != "ok":
@@ -244,11 +261,13 @@ def _run(backend, plan, report, progress, backup_dir, backup_level, check_urls, 
         backend.run_raw(f"cp {d}/composer.lock composer.lock && cp {d}/composer.json composer.json", check=False)
         restored = locked_now(backend)
         ok = restored is not None and resolver.locked_versions(restored) == plan["lockedBefore"]
-        return {**report, "stage": "resolve", "wayBack": back, "differences": differences,
+        return {**report, "stage": "resolve", "wayBack": back, "differences": differences, "lockKept": not ok,
                 "composer": resolved["stdout"][-3000:],
                 "message": ("Composer did not resolve to the plan; " if differences else "composer update failed; ")
                            + ("composer.lock was put back from the backup. vendor/ and the database were not "
-                              "touched." if ok else "putting composer.lock back did not succeed -- see wayBack.")}
+                              "touched." if ok else "putting composer.lock back did not succeed: composer.json and "
+                              "composer.lock may not match the installed vendor/. The lock stays until the code is "
+                              f"back (see wayBack), then `{_cli(session)} contao update --release-lock`.")}
 
     # 5. maintenance, install, migrate, cache
     turn_on = maintenance and was_on is False

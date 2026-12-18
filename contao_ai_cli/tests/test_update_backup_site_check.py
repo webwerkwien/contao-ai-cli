@@ -24,9 +24,10 @@ def facts(**over):
 
 @pytest.fixture
 def php_answers(monkeypatch):
-    answers = []
+    answers, calls = [], []
 
     def fake(backend, code, *args, timeout=60):
+        calls.append(args)
         return answers.pop(0)
 
     monkeypatch.setattr(ub, "_php", fake)
@@ -58,6 +59,10 @@ class TestLocation:
     def test_space_needed_is_twice_the_largest_dump(self, php_answers):
         php_answers.append(facts(free=300 * MB, largestDump=200 * MB))
         assert "400 MB needed" in ub.check_location(MagicMock(), "x")["problems"][0]
+
+    def test_space_needed_includes_the_archive(self, php_answers):
+        php_answers.append(facts(free=300 * MB, largestDump=0, archiveBytes=250 * MB))
+        assert "350 MB needed" in ub.check_location(MagicMock(), "x", level="full")["problems"][0]
 
     def test_not_writable(self, php_answers):
         php_answers.append(facts(writable=False))
