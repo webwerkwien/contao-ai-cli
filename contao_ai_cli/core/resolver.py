@@ -1,0 +1,289 @@
+"""Reading Composer's answers for `contao update` -- pure functions, no SSH.
+
+Everything here works on text or parsed JSON that the caller fetched: `composer audit
+--format=json`, a dry run, `composer why-not`, composer.lock and Packagist's release list.
+"Could not tell" is kept apart from "nothing found" throughout: None is never an empty
+answer, and an unknown version never counts as fixed.
+"""
+import json
+import re
+
+from contao_ai_cli.cli.helpers import version_tuple
+
+CORE = "contao/core-bundle"
+CONFLICTS = "contao/conflicts"
+
+# --- composer audit ---------------------------------------------------------------------
+
+
+def _json_after_noise(raw: str):
+    """The first JSON object in `raw`; PHP start-up warnings may stand before it."""
+    start = (raw or "").find("{")
+    if start < 0:
+        return None
+    try:
+        data, _ = json.JSONDecoder().raw_decode(raw[start:])
+    except ValueError:
+        return None
+    return data
+
+
+def audit_findings(raw: str) -> dict | None:
+    """{package: [finding, ...]} from `composer audit --format=json`; {} when clean, None when unreadable.
+
+    The return code of `composer audit` is not a verdict -- it is non-zero for abandoned
+    packages alone -- so only the JSON counts. Composer writes "advisories": [] (a list)
+    when there are none and an object keyed by package when there are some.
+    """
+    data = _json_after_noise(raw)
+    if not isinstance(data, dict) or "advisories" not in data:
+        return None
+    advisories = data["advisories"]
+    if isinstance(advisories, list):
+        return {} if not advisories else None
+    if not isinstance(advisories, dict):
+        return None
+    found = {}
+    for package, entries in advisories.items():
+        # Composer keys entries by index when it re-numbers them; accept both shapes.
+        items = entries.values() if isinstance(entries, dict) else entries
+        found[package] = [{
+            "id": e.get("advisoryId"),
+            "cve": e.get("cve"),
+            "title": e.get("title"),
+            "severity": e.get("severity"),
+            "affected": e.get("affectedVersions"),
+            "link": e.get("link"),
+        } for e in items if isinstance(e, dict)]
+    return found
+
+
+# --- version constraints of an advisory -------------------------------------------------
+
+_CONDITION = re.compile(r"^(>=|<=|==|!=|>|<|=)?\s*v?(\d+(?:\.\d+)*)$")
+
+
+def _padded(t: tuple, width: int = 4) -> tuple:
+    return t + (0,) * (width - len(t))
+
+
+def version_matches(version, constraint) -> bool | None:
+    """Does `version` fall into `constraint` ("a,b|c" or "a b||c")? None when either is unreadable.
+
+    Only what advisories use: comparisons joined by `,` or space (and) and `|`/`||` (or),
+    and `*`. Tilde, caret and wildcards in versions are not read -- None, not a guess.
+    """
+    v = version_tuple(version)
+    text = str(constraint or "").strip()
+    if not v or not text:
+        return None
+    v = _padded(v)
+    for alternative in re.split(r"\|\|?", text):
+        alternative = alternative.strip()
+        if alternative == "*":
+            return True
+        parts = [p for p in re.split(r"[,\s]+", alternative) if p]
+        if not parts:
+            return None
+        ok = True
+        for part in parts:
+            m = _CONDITION.match(part)
+            if not m:
+                return None
+            op, bound = m.group(1) or "=", _padded(version_tuple(m.group(2)))
+            ok = ok and {
+                ">=": v >= bound, "<=": v <= bound, ">": v > bound, "<": v < bound,
+                "=": v == bound, "==": v == bound, "!=": v != bound,
+            }[op]
+        if ok:
+            return True
+    return False
+
+
+def _affected_by_any(version, findings) -> bool | None:
+    verdicts = [version_matches(version, f.get("affected")) for f in findings]
+    if any(v is True for v in verdicts):
+        return True
+    if any(v is None for v in verdicts):
+        return None
+    return False
+
+
+_PLAIN = re.compile(r"v?\d+\.\d+\.\d+")
+
+
+def fix_versions(installed, findings, releases) -> dict:
+    """Where the findings of one package are fixed: the newest unaffected release on the
+    installed branch, and the newest of the nearest newer branch that has one.
+
+    The branch is held by `contao update`; `newerBranch` is only ever reported.
+    """
+    current = version_tuple(installed)
+    stable = sorted({r.lstrip("v") for r in releases or [] if _PLAIN.fullmatch(r)}, key=version_tuple)
+    clean = [r for r in stable if _affected_by_any(r, findings) is False]
+    same = [r for r in clean if current and version_tuple(r)[:2] == current[:2] and version_tuple(r) > current]
+    newer_branches = sorted({version_tuple(r)[:2] for r in clean if current and version_tuple(r)[:2] > current[:2]})
+    newer = None
+    if newer_branches:
+        nearest = newer_branches[0]
+        newer = max((r for r in clean if version_tuple(r)[:2] == nearest), key=version_tuple)
+    return {"sameBranch": same[-1] if same else None, "newerBranch": newer}
+
+
+def split_findings(findings: dict, versions: dict) -> tuple[list, list]:
+    """(fixed, remaining) for the versions a package has after the change.
+
+    A package whose version cannot be judged keeps its finding: "cannot tell" is never fixed.
+    """
+    fixed, remaining = [], []
+    for package, entries in (findings or {}).items():
+        version = versions.get(package)
+        for entry in entries:
+            item = {"package": package, **entry}
+            (fixed if version_matches(version, entry.get("affected")) is False else remaining).append(item)
+    return fixed, remaining
+
+
+# --- Composer's refusals and results ----------------------------------------------------
+
+_FIXED = re.compile(r"found (\S+?)\[([^\]]*)\] but the package is fixed to \S+ \(lock file version\) by a partial update")
+# "conflicts with" for one version, "conflict with" for a list. Only an upper bound (<)
+# can be lifted by updating the named package.
+_CONFLICT = re.compile(r"conflicts? with ([a-z0-9_.-]+/[a-z0-9_.-]+) [^\n]*<")
+_UNSTABLE = re.compile(r"(?i)dev|alpha|beta|rc\d*$|^\.\.\.$")
+_CHANGE = re.compile(r"^\s+- (Upgrading|Downgrading|Installing|Removing) (\S+) \((.*?)\)\s*$", re.M)
+_WHYNOT_BLOCKER = re.compile(r"does not require ([a-z0-9_.-]+/[a-z0-9_.-]+) \(but \S+ is installed\)")
+
+
+def _has_stable(versions: str) -> bool:
+    return any(v.strip() and not _UNSTABLE.search(v.strip()) for v in versions.split(","))
+
+
+def missing_partners(text: str) -> set:
+    """Packages Composer needs on the list before a partial update can resolve.
+
+    A candidate offered only as BETA or dev is a dead branch, not a missing partner.
+    """
+    found = {m.group(1) for m in _FIXED.finditer(text or "") if _has_stable(m.group(2))}
+    found |= {m.group(1) for m in _CONFLICT.finditer(text or "")}
+    return found
+
+
+def unresolved(text: str) -> bool:
+    return "could not be resolved" in (text or "") or re.search(r"^\s*Problem \d+", text or "", re.M) is not None
+
+
+def out_of_memory(text: str) -> bool:
+    """Composer ran out of memory -- the Contao Manager resolves in its cloud and may get through."""
+    text = text or ""
+    return "Allowed memory size" in text or "#memory-limit-errors" in text
+
+
+def planned_changes(text: str) -> list[dict]:
+    """Each package operation of a dry run once (Composer prints lock and package operations)."""
+    actions = {"Upgrading": "upgrade", "Downgrading": "downgrade", "Installing": "install", "Removing": "remove"}
+    seen, out = set(), []
+    for m in _CHANGE.finditer(text or ""):
+        verb, package, versions = m.groups()
+        if package == "dependencies" or package in seen:
+            continue
+        seen.add(package)
+        if " => " in versions:
+            old, new = versions.split(" => ", 1)
+        elif verb == "Removing":
+            old, new = versions, None
+        else:
+            old, new = None, versions
+        out.append({"package": package, "action": actions[verb], "from": old, "to": new})
+    return out
+
+
+def why_not_blockers(text: str) -> set:
+    """Packages `composer why-not` says the root would have to let move."""
+    return {m.group(1) for m in _WHYNOT_BLOCKER.finditer(text or "")} - {CORE, "contao/manager-bundle"}
+
+
+def why_not_reasons(text: str) -> list[str]:
+    """The lines of `composer why-not` that say who holds a version back, spaces collapsed."""
+    lines = []
+    for line in (text or "").splitlines():
+        line = " ".join(line.split())
+        if line and ("requires" in line or "conflicts" in line or "does not require" in line) \
+                and not line.startswith("Not finding"):
+            lines.append(line)
+    return lines
+
+
+def left_behind(packages, changes, findings) -> list[str]:
+    """Packages on the list that have findings and still do not move.
+
+    Composer can leave a listed package where it is without a word when the fix needs
+    something else that is held back; this names them.
+    """
+    moved = {c["package"] for c in changes or []}
+    return [p for p in packages if (findings or {}).get(p) and p not in moved]
+
+
+# --- composer.lock ----------------------------------------------------------------------
+
+
+def _lock_packages(lock: dict) -> list[dict]:
+    return [p for key in ("packages", "packages-dev") for p in (lock or {}).get(key) or [] if isinstance(p, dict)]
+
+
+def locked_versions(lock: dict) -> dict:
+    return {p.get("name"): p.get("version") for p in _lock_packages(lock) if p.get("name")}
+
+
+def self_version_siblings(lock: dict, packages) -> set:
+    """Packages bound to one of `packages` by `self.version`, in both directions, transitively.
+
+    `self.version` stays literal in composer.lock, so the bond is exact: scheb/2fa-backup-code
+    requires scheb/2fa-bundle at self.version and cannot move without it.
+    """
+    edges = {}
+    for p in _lock_packages(lock):
+        for target, constraint in (p.get("require") or {}).items():
+            if constraint == "self.version":
+                edges.setdefault(p["name"], set()).add(target)
+                edges.setdefault(target, set()).add(p["name"])
+    start = set(packages)
+    seen, todo = set(start), list(start)
+    while todo:
+        for nxt in edges.get(todo.pop(), ()):
+            if nxt not in seen:
+                seen.add(nxt)
+                todo.append(nxt)
+    return seen - start
+
+
+def contao_packages(lock: dict) -> list[str]:
+    """The `contao` scope: the core bundle, its self.version siblings and contao/conflicts.
+
+    The same list the Contao Manager updates for Contao itself. [] when the core is not locked.
+    """
+    versions = locked_versions(lock)
+    if CORE not in versions:
+        return []
+    out = [CORE]
+    if CONFLICTS in versions:
+        out.append(CONFLICTS)
+    return out + sorted(self_version_siblings(lock, [CORE]))
+
+
+def branch_of(version) -> str | None:
+    t = version_tuple(version)
+    return f"{t[0]}.{t[1]}" if len(t) >= 2 else None
+
+
+def branch_constraints(lock: dict, packages) -> list[str]:
+    """`name:major.minor.*` for every package with a release version, so Composer stays on its branch.
+
+    A dev version or a package not in the lock goes on the list as it is.
+    """
+    versions = locked_versions(lock)
+    out = []
+    for name in packages:
+        branch = branch_of(versions.get(name))
+        out.append(f"{name}:{branch}.*" if branch else name)
+    return out
