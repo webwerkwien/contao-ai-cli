@@ -135,7 +135,8 @@ def _plan_text(plan: dict) -> str:
         lines.append(f"contao: {contao.get('installed')} (newest patch {contao.get('latestPatch') or 'unknown'})")
         return "\n".join(lines)
     lines = [f"Plan {plan['id']} via {plan['via']}" + (", with dependencies" if plan.get("withDependencies") else "")]
-    lines.append("composer update " + " ".join(plan["list"]))
+    if plan["list"]:  # a bare "composer update" would read as: update everything
+        lines.append("composer update " + " ".join(plan["list"]))
     for c in plan["changes"]:
         lines.append(f"  {c['action']:<9} {c['package']} {c['from'] or ''} -> {c['to'] or ''}")
     for m in plan.get("branchChanges") or []:

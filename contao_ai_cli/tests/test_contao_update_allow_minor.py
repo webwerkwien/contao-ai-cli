@@ -22,6 +22,8 @@ LOCK = {"hash": "c" * 64, "packages": [
     _pkg("example/clean", "1.0.0"),
     _pkg("example/suite", "2.1.0"),
     _pkg("example/suite-extra", "2.1.0", ["example/suite"]),
+    _pkg("example/bridge", "1.0.0"),
+    _pkg("contao/bridge", "1.0.0", ["example/bridge"]),
 ]}
 RELEASES = {
     "contao/core-bundle": ["5.7.18", "6.0.9"],
@@ -33,6 +35,8 @@ RELEASES = {
     "example/patched": ["1.0.0", "1.0.1", "1.1.0"],
     "example/clean": ["1.0.0", "1.1.0"],
     "example/suite": ["2.1.0", "2.2.0"],
+    "example/suite-extra": ["2.1.0", "2.1.1", "2.2.0"],
+    "example/bridge": ["1.0.0", "1.1.0"],
 }
 TWIG = {"twig/twig": [{"id": "PKSA-T", "affected": "<3.32.1"}]}
 COMMONMARK = {"league/commonmark": [{"id": "PKSA-C", "affected": "<2.11.1"}]}
@@ -121,6 +125,39 @@ class TestBlockedNamesTheCall:
             assert blocked[package]["reason"] == "newer-branch-only" and "command" not in blocked[package]
 
 
+    def test_no_command_when_a_bound_package_may_not_move(self):
+        findings = {"example/bridge": [{"id": "D", "affected": "<1.1.0"}]}
+        blocked = plan(findings, scope={"security"})["blocked"][0]
+        assert "command" not in blocked and "contao/bridge" in blocked["message"]
+
+
+SUITE = {"example/suite": [{"id": "PKSA-S", "affected": "<2.2.0"}]}
+
+
+class TestBoundPackages:
+    @pytest.mark.parametrize("order", [["example/suite", "example/suite-extra"],
+                                       ["example/suite-extra", "example/suite"]])
+    def test_naming_both_gives_the_same_plan_in_any_order(self, order):
+        assert plan(SUITE, allow_minor=order)["list"] == ["example/suite:2.2.*", "example/suite-extra:2.2.*"]
+
+    def test_a_bound_package_with_its_own_finding_is_not_lost(self):
+        findings = {**SUITE, "example/suite-extra": [{"id": "PKSA-E", "affected": "<2.1.1"}]}
+        result = plan(findings, Server(lambda c: REFUSED), packages=["example/suite", "example/suite-extra"])
+        assert {b["package"]: b["reason"] for b in result["blocked"]} == {
+            "example/suite": "newer-branch-only", "example/suite-extra": "held-back"}
+
+
+class TestDependencies:
+    def test_a_dependency_that_leaves_its_branch_is_named(self):
+        server = Server(lambda c: dry(c) + upgrade("example/clean", "1.0.0", "2.0.0"))
+        result = plan(TWIG, server, allow_minor=["twig/twig"], with_dependencies=True)
+        assert {"package": "example/clean", "from": "1.0", "to": "2.0", "fix": None} in result["branchChanges"]
+
+    def test_a_dev_version_is_no_branch_change(self):
+        result = plan(TWIG, scope={"contao"})
+        assert result["changes"] and result["branchChanges"] == []
+
+
 class TestNamedPackage:
     def test_reports_the_branch_instead_of_composers_text(self):
         result = plan(TWIG, packages=["twig/twig"])
@@ -143,6 +180,9 @@ class TestMessage:
         result = plan(TWIG, scope={"security", "contao"})
         assert result["executable"] is True
         assert "closes none of the 1 known" in result["message"]
+
+    def test_a_plan_without_changes_counts_them_too(self):
+        assert "1 known vulnerabilities stay open" in plan(TWIG, scope={"security"})["message"]
 
     def test_a_plan_that_closes_some(self):
         result = plan({**TWIG, **COMMONMARK}, scope={"security"}, allow_minor=["twig/twig"])

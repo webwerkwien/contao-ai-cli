@@ -25,7 +25,8 @@ Works with the same core versions as v1.22.0; nothing new needs contao-ai-core-b
   branch, instead of Composer's text about security advisories, and still plans the other
   packages named.
 - A plan for the security scope that leaves vulnerabilities open says in `message` how many
-  it closes, also when it changes other packages.
+  it closes or that they stay open, also when it changes other packages.
+- `branchChanges` also names dependencies that `--with-dependencies` moves to another branch.
 
 ## v1.22.0 - 2026-12-18
 

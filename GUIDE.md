@@ -300,7 +300,8 @@ contao-ai-cli contao update --plan <id> --backup-dir <dir> --yes --json  # carry
    `--package` (repeatable). Planning only runs Composer dry runs; nothing on the site
    changes. `--with-dependencies` lets the dependencies of the list move to their newest
    allowed version too, as the Contao Manager does; without it they move only where the new
-   versions require it. Both keep the installed branch.
+   versions require it. Every package on the list keeps its installed branch; a dependency
+   that `--with-dependencies` moves to another one is named in `branchChanges`.
    **A fix only on a newer branch** (`blocked`, reason `newer-branch-only`): with the user's
    yes, plan again with `--allow-minor <package>` (v1.23.0, repeatable: name all of them in
    one call). The package moves to the nearest branch with a fix, within its major version;
@@ -333,7 +334,7 @@ switched it on); then `composer.lock`, `composer audit`, the pages and the prod 
 | `status`, `message` | `error` with a message when no plan could be made (lock unreadable, package not installed, `--allow-minor` refused, Composer out of memory, unresolvable). With `ok`, `message` says when the plan changes nothing or leaves vulnerabilities open |
 | `via` | `contao-manager` or `composer`: whose Composer runs |
 | `list` | the packages passed to Composer, each held to its branch (`name:X.Y.*`), or to the new one from `branchChanges` |
-| `branchChanges` | `{package, from, to, fix}` per package `--allow-minor` moves to another branch |
+| `branchChanges` | `{package, from, to, fix}` per package that changes its branch: through `--allow-minor`, or as a dependency with `--with-dependencies` (`fix: null`) |
 | `rounds` | packages added because Composer asked for them as partners |
 | `changes` | `{package, action, from, to}` per package Composer would change |
 | `fixes` | the vulnerabilities these changes fix |
