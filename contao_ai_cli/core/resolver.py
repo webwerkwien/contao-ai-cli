@@ -271,19 +271,35 @@ def contao_packages(lock: dict) -> list[str]:
     return out + sorted(self_version_siblings(lock, [CORE]))
 
 
+def branch_change_refusal(package: str, installed, fix) -> str | None:
+    """Why `package` may not move alone to the branch of `fix`; None when it may.
+
+    Contao's and Symfony's packages are released together, so moving one of them leaves a
+    mixed state. Below 1.0 a new minor version may break its interface, like a new major.
+    """
+    if package.startswith(("contao/", "symfony/")):
+        return "its packages are released together and must move together; that is a step of its own"
+    if version_tuple(installed)[:1] == (0,):
+        return "in 0.x versions a new minor version may break its interface"
+    if version_tuple(installed)[:1] != version_tuple(fix)[:1]:
+        return "that is a new major version"
+    return None
+
+
 def branch_of(version) -> str | None:
     t = version_tuple(version)
     return f"{t[0]}.{t[1]}" if len(t) >= 2 else None
 
 
-def branch_constraints(lock: dict, packages) -> list[str]:
+def branch_constraints(lock: dict, packages, moves: dict | None = None) -> list[str]:
     """`name:major.minor.*` for every package with a release version, so Composer stays on its branch.
 
-    A dev version or a package not in the lock goes on the list as it is.
+    A dev version or a package not in the lock goes on the list as it is. `moves` names the
+    packages that change to another branch: {name: "major.minor"}.
     """
     versions = locked_versions(lock)
     out = []
     for name in packages:
-        branch = branch_of(versions.get(name))
+        branch = (moves or {}).get(name) or branch_of(versions.get(name))
         out.append(f"{name}:{branch}.*" if branch else name)
     return out

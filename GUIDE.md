@@ -286,6 +286,7 @@ contao-ai-cli contao update                          # the situation only, no pl
 contao-ai-cli contao update --scope security --json  # plan: fix the known vulnerabilities
 contao-ai-cli contao update --scope contao --json    # plan: newest patch of the installed branch
 contao-ai-cli contao update --package scheb/2fa-bundle --json   # plan: exactly these packages
+contao-ai-cli contao update --scope security --allow-minor twig/twig --json   # this one may change its branch
 contao-ai-cli contao update --plan <id> --backup-dir <dir> --json        # what --yes would do
 contao-ai-cli contao update --plan <id> --backup-dir <dir> --yes --json  # carry it out
 ```
@@ -300,8 +301,13 @@ contao-ai-cli contao update --plan <id> --backup-dir <dir> --yes --json  # carry
    changes. `--with-dependencies` lets the dependencies of the list move to their newest
    allowed version too, as the Contao Manager does; without it they move only where the new
    versions require it. Both keep the installed branch.
-3. **Ask the user** with every entry of `changes` (package, old and new version), `fixes`,
-   `remaining`, `blocked` and `pendingMigrations`.
+   **A fix only on a newer branch** (`blocked`, reason `newer-branch-only`): with the user's
+   yes, plan again with `--allow-minor <package>` (v1.23.0, repeatable: name all of them in
+   one call). The package moves to the nearest branch with a fix, within its major version;
+   no other package changes its branch, except those bound to it by `self.version`. Refused for `contao/*`
+   and `symfony/*`, for 0.x versions, and without a vulnerability that needs it.
+3. **Ask the user** with every entry of `changes` (package, old and new version),
+   `branchChanges`, `fixes`, `remaining`, `blocked` and `pendingMigrations`.
 4. **Backup folder.** The run does not start without one. If none is saved, the answer has
    `suggestedBackupDir`; ask the user where backups of this site belong, then pass
    `--backup-dir` (with `--save` to keep it). It must lie outside the public folder (also
@@ -324,14 +330,15 @@ switched it on); then `composer.lock`, `composer audit`, the pages and the prod 
 |---|---|
 | `id` | the plan to pass to `--plan`; kept for 24 hours, for this session only |
 | `executable` | false when the plan changes nothing; such a plan is not saved and cannot be run |
-| `status`, `message` | `error` with a message when no plan could be made (lock unreadable, package not installed, Composer out of memory, unresolvable) |
+| `status`, `message` | `error` with a message when no plan could be made (lock unreadable, package not installed, `--allow-minor` refused, Composer out of memory, unresolvable). With `ok`, `message` says when the plan changes nothing or leaves vulnerabilities open |
 | `via` | `contao-manager` or `composer`: whose Composer runs |
-| `list` | the packages passed to Composer, each held to its branch (`name:X.Y.*`) |
+| `list` | the packages passed to Composer, each held to its branch (`name:X.Y.*`), or to the new one from `branchChanges` |
+| `branchChanges` | `{package, from, to, fix}` per package `--allow-minor` moves to another branch |
 | `rounds` | packages added because Composer asked for them as partners |
 | `changes` | `{package, action, from, to}` per package Composer would change |
 | `fixes` | the vulnerabilities these changes fix |
 | `remaining` | vulnerabilities left after the plan |
-| `blocked` | `{package, reason, ...}`: what cannot be fixed here — `newer-branch-only` (only a newer branch has the fix: a step of its own), `no-fix`, `packagist-unreachable`, `below-newest-patch` (with Composer's reasons) |
+| `blocked` | `{package, reason, ...}`: what cannot be fixed here — `newer-branch-only` (only a newer branch has the fix; `command` is the call that allows the move, missing where it is refused), `no-fix`, `packagist-unreachable`, `below-newest-patch` (with Composer's reasons) |
 | `pendingMigrations` | migrations and schema changes already pending before the update |
 | `notReloadable` | packages not on Packagist (path or private repositories): the way back needs their source |
 | `requirements` | PHP and Composer versions on the server |

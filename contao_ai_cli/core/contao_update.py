@@ -145,6 +145,53 @@ def plan_id(lock_hash: str, items: list[str], with_dependencies: bool, changes: 
     return hashlib.sha256(material.encode()).hexdigest()[:12]
 
 
+def _newer_branch_only(package: str, installed, fix: str) -> dict:
+    """The `blocked` entry for a fix that exists only on a newer branch, with the call that allows it."""
+    entry = {"package": package, "installed": installed, "reason": "newer-branch-only", "fix": fix}
+    refusal = resolver.branch_change_refusal(package, installed, fix)
+    message = f"Fixed only in {fix}, on a newer branch than {installed}. contao update holds the branch; "
+    if refusal:
+        return {**entry, "message": message + f"--allow-minor cannot move it: {refusal}."}
+    return {**entry, "message": message + f"--allow-minor {package} moves this package there.",
+            "command": f"contao update --allow-minor {package}"}
+
+
+def _branch_moves(lock, findings, allow_minor, releases) -> tuple[dict, list[dict], str | None]:
+    """({package: new branch}, the same for the plan, why it is refused) for --allow-minor.
+
+    Only to the nearest branch with a fix, so only for a package with a finding. Packages bound
+    to it by self.version move along; Composer could not resolve the list otherwise.
+    """
+    versions = resolver.locked_versions(lock)
+    moves, shown = {}, []
+    for package in allow_minor:
+        installed = versions.get(package)
+        if package in moves:
+            continue
+        if not findings.get(package):
+            return {}, [], (f"{package} has no known vulnerability; --allow-minor moves a package only to the "
+                            f"branch that fixes one.")
+        rel = releases(package)
+        if rel is None:
+            return {}, [], f"Packagist could not be reached; the fixed version of {package} is unknown."
+        fix = resolver.fix_versions(installed, findings[package], rel)
+        if fix["sameBranch"]:
+            return {}, [], (f"{package} is fixed in {fix['sameBranch']} on the installed branch; plan it with "
+                            f"--scope security or --package, without --allow-minor.")
+        target = fix["newerBranch"]
+        if not target:
+            return {}, [], f"No release of {package} fixes this yet."
+        for name in [package, *sorted(resolver.self_version_siblings(lock, [package]) & set(versions))]:
+            refusal = resolver.branch_change_refusal(name, versions.get(name), target)
+            if refusal:
+                return {}, [], f"--allow-minor cannot move {name} to {target}: {refusal}."
+            if name not in moves:
+                moves[name] = resolver.branch_of(target)
+                shown.append({"package": name, "from": resolver.branch_of(versions.get(name)),
+                              "to": moves[name], "fix": target})
+    return moves, shown, None
+
+
 def _security_list(lock, findings, releases):
     """The packages to update for the findings, and the findings that cannot be fixed on their branch."""
     versions = resolver.locked_versions(lock)
@@ -160,11 +207,7 @@ def _security_list(lock, findings, releases):
         if fix["sameBranch"]:
             packages.append(package)
         elif fix["newerBranch"]:
-            blocked.append({"package": package, "installed": installed, "reason": "newer-branch-only",
-                            "fix": fix["newerBranch"],
-                            "message": f"Fixed only in {fix['newerBranch']}, on a newer branch than "
-                                       f"{installed}. contao update holds the branch; moving to it is a "
-                                       f"decision of its own."})
+            blocked.append(_newer_branch_only(package, installed, fix["newerBranch"]))
         else:
             blocked.append({"package": package, "installed": installed, "reason": "no-fix",
                             "message": "No release fixes this yet."})
@@ -172,33 +215,55 @@ def _security_list(lock, findings, releases):
 
 
 def build_plan(backend, scope=(), packages=(), with_dependencies: bool = False, releases=get_package_releases,
-               situation: dict | None = None) -> dict:
-    """The plan for `scope` and/or `packages`. Changes nothing on the site."""
+               situation: dict | None = None, allow_minor=()) -> dict:
+    """The plan for `scope` and/or `packages`. Changes nothing on the site.
+
+    Every package is held to its installed branch, except those in `allow_minor`.
+    """
     situation = situation or read_situation(backend)
     lock, findings, composer = situation["lock"], situation["findings"], situation["composer"]
     base = {"via": situation["via"], "lockHash": situation["lockHash"],
             "requirements": {"php": situation["php"], "composer": situation["composerVersion"]},
-            "scope": sorted(scope), "packages": list(packages), "withDependencies": with_dependencies}
+            "scope": sorted(scope), "packages": list(packages), "withDependencies": with_dependencies,
+            "allowMinor": list(allow_minor), "branchChanges": []}
     if lock is None:
         return {**base, "status": "error", "code": 1, "executable": False,
                 "message": "composer.lock could not be read; nothing to plan."}
-    if "security" in scope and findings is None:
+    if ("security" in scope or allow_minor) and findings is None:
         return {**base, "status": "error", "code": 1, "executable": False,
-                "message": "composer audit gave no readable answer; the security scope cannot be planned."}
+                "message": "composer audit gave no readable answer; without it no vulnerability can be planned for."}
 
     versions = resolver.locked_versions(lock)
     wanted, blocked = [], []
     if "security" in scope:
-        wanted, blocked = _security_list(lock, findings, releases)
+        wanted, blocked = _security_list(
+            lock, {p: f for p, f in findings.items() if p not in allow_minor}, releases)
     if "contao" in scope:
         wanted += [p for p in resolver.contao_packages(lock) if p not in wanted]
-    missing = [p for p in packages if p not in versions]
+    missing = [p for p in [*packages, *allow_minor] if p not in versions]
     if missing:
         return {**base, "status": "error", "code": 1, "executable": False,
                 "message": f"Not installed: {', '.join(missing)}. contao update changes installed "
                            f"packages only; adding one is a step of its own."}
-    wanted += [p for p in packages if p not in wanted]
+    moves = {}
+    if allow_minor:
+        moves, base["branchChanges"], refused = _branch_moves(lock, findings, allow_minor, releases)
+        if refused:
+            return {**base, "status": "error", "code": 1, "executable": False, "message": refused}
+        blocked = [b for b in blocked if b["package"] not in moves]
+    wanted += [p for p in [*packages, *moves] if p not in wanted]
     wanted += sorted(resolver.self_version_siblings(lock, wanted) - set(wanted))
+
+    # Named packages whose only fix is on a newer branch: Composer refuses to hold them on the
+    # installed one and its message does not say why.
+    stuck = {}
+    for package in packages:
+        if package in moves or not (findings or {}).get(package):
+            continue
+        fix = resolver.fix_versions(versions.get(package), findings[package], releases(package) or [])
+        if fix["newerBranch"] and not fix["sameBranch"]:
+            stuck[package] = _newer_branch_only(package, versions.get(package), fix["newerBranch"])
+    blocked += [b for p, b in stuck.items() if p not in {x["package"] for x in blocked}]
 
     core_target = None
     if "contao" in scope:
@@ -206,8 +271,8 @@ def build_plan(backend, scope=(), packages=(), with_dependencies: bool = False, 
         core_target = newest_patch(versions.get(resolver.CORE), rel) if rel is not None else None
 
     rounds, notes, text = [], [], ""
-    for _ in range(MAX_ROUNDS + 1):
-        items = resolver.branch_constraints(lock, wanted)
+    for _ in range(MAX_ROUNDS + 2):  # the partner rounds, plus one without the stuck packages
+        items = resolver.branch_constraints(lock, wanted, moves)
         text = _dry_run(backend, composer, items, with_dependencies) if wanted else ""
         if resolver.out_of_memory(text):
             return {**base, "status": "error", "code": 1, "executable": False, "list": items,
@@ -221,9 +286,15 @@ def build_plan(backend, scope=(), packages=(), with_dependencies: bool = False, 
                 wanted += add
                 wanted += sorted(resolver.self_version_siblings(lock, wanted) - set(wanted))
                 continue
+            drop = (set(stuck) | resolver.self_version_siblings(lock, stuck)) & set(wanted) if stuck else set()
+            if drop:
+                wanted = [p for p in wanted if p not in drop]
+                continue
             start = text.find("Problem")
             return {**base, "status": "error", "code": 1, "executable": False, "list": items, "rounds": rounds,
-                    "message": "Composer cannot resolve this list on the installed branches.",
+                    "blocked": blocked,
+                    "message": "Composer cannot resolve this list on the "
+                               + ("branches it names." if moves else "installed branches."),
                     "composer": text[start if start >= 0 else 0:][:3000]}
         changes = resolver.planned_changes(text)
         if core_target and resolver.CORE in wanted:
@@ -242,7 +313,7 @@ def build_plan(backend, scope=(), packages=(), with_dependencies: bool = False, 
     else:  # pragma: no cover - the loop always breaks or returns
         changes = []
 
-    items = resolver.branch_constraints(lock, wanted)
+    items = resolver.branch_constraints(lock, wanted, moves)
     after = {**versions, **{c["package"]: c["to"] for c in changes}}
     fixed, remaining = resolver.split_findings(findings, after) if findings else ([], [])
     held_back = [p for p in resolver.left_behind(wanted, changes, findings)]
@@ -269,6 +340,9 @@ def build_plan(backend, scope=(), packages=(), with_dependencies: bool = False, 
     if not changes:
         plan["message"] = "Nothing to update for this scope." + (
             " Some findings cannot be fixed on the installed branches, see `blocked`." if blocked else "")
+    elif remaining and ("security" in scope or allow_minor):
+        plan["message"] = (f"This plan closes {len(fixed) or 'none'} of the {len(fixed) + len(remaining)} known "
+                           f"vulnerabilities; see `remaining` and `blocked`.")
     return plan
 
 

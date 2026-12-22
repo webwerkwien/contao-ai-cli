@@ -4,6 +4,29 @@ All notable changes to this project are documented here. The project adheres to 
 
 This file was reconstructed from the git history and the GitHub releases on 2026-08-24, so entries before that date describe what the tags contain rather than what was written at release time.
 
+## v1.23.0 - 2026-12-22
+
+Works with the same core versions as v1.22.0; nothing new needs contao-ai-core-bundle.
+
+### Added
+
+- **`contao update --allow-minor PACKAGE`** lets one package move to the nearest newer branch
+  that fixes its vulnerability, for packages that publish a fix only there. It stays within
+  the major version, takes along only packages bound to it by `self.version`, and
+  the plan lists the move in `branchChanges`. Refused for `contao/*` and `symfony/*` (their
+  packages move together), for 0.x versions, and for a package without such a
+  vulnerability. Repeatable, and never saved with `--save`.
+
+### Changed
+
+- `blocked` entries with `newer-branch-only` carry `command`, the call that allows the move,
+  where it is possible; otherwise `message` says why not.
+- `contao update --package` answers with `newer-branch-only` when the only fix is on a newer
+  branch, instead of Composer's text about security advisories, and still plans the other
+  packages named.
+- A plan for the security scope that leaves vulnerabilities open says in `message` how many
+  it closes, also when it changes other packages.
+
 ## v1.22.0 - 2026-12-18
 
 Works with the same core versions as v1.21.0; nothing new needs contao-ai-core-bundle.

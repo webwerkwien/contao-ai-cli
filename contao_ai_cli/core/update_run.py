@@ -145,7 +145,8 @@ def preview(plan: dict, options: dict) -> dict:
     steps += ["composer install", "contao:migrate (no DROP)", "cache clear"]
     steps += ["maintenance mode off (only if it was off before)"] if options["maintenance"] else []
     steps += ["composer.lock, composer audit, pages and prod log checked again"]
-    return {"status": "ok", "dryRun": True, "planId": plan["id"], "changes": plan["changes"], "steps": steps,
+    return {"status": "ok", "dryRun": True, "planId": plan["id"], "changes": plan["changes"],
+            "branchChanges": plan.get("branchChanges", []), "steps": steps,
             "message": "Nothing was changed. Run again with --yes to carry out exactly this plan."}
 
 

@@ -138,6 +138,8 @@ def _plan_text(plan: dict) -> str:
     lines.append("composer update " + " ".join(plan["list"]))
     for c in plan["changes"]:
         lines.append(f"  {c['action']:<9} {c['package']} {c['from'] or ''} -> {c['to'] or ''}")
+    for m in plan.get("branchChanges") or []:
+        lines.append(f"  branch change {m['package']} {m['from']} -> {m['to']}")
     if not plan["changes"]:
         lines.append("  (no changes)")
     lines.append(f"fixes: {len(plan['fixes'])}, remaining: {len(plan['remaining'])}")
@@ -156,6 +158,8 @@ def _plan_text(plan: dict) -> str:
 @click.option("--scope", callback=_scope_option, default="",
               help="What to update: security, contao, or both (security,contao)")
 @click.option("--package", "packages", multiple=True, help="Update exactly this installed package (repeatable)")
+@click.option("--allow-minor", "allow_minor", multiple=True,
+              help="Let this package move to the next minor branch that fixes its vulnerability (repeatable, never saved)")
 @click.option("--with-dependencies", is_flag=True,
               help="Let dependencies move to their newest allowed version too, as the Contao Manager does")
 @click.option("--plan", "plan_id", help="Carry out this plan (shows what would happen unless --yes)")
@@ -173,7 +177,7 @@ def _plan_text(plan: dict) -> str:
               help="Remove the lock of a cut-off run (only once you are sure nothing runs)")
 @click.option("--json", "as_json", is_flag=True)
 @click.pass_context
-def update(ctx, scope, packages, with_dependencies, plan_id, yes, backup_dir, backup_level, check_urls,
+def update(ctx, scope, packages, allow_minor, with_dependencies, plan_id, yes, backup_dir, backup_level, check_urls,
            maintenance, save, release_lock, as_json):
     """Plan an update of Contao and its packages, or carry out a plan with --plan ID --yes."""
     session_path = ctx.obj.get("session") or session_mod.DEFAULT_SESSION_FILE
@@ -181,6 +185,10 @@ def update(ctx, scope, packages, with_dependencies, plan_id, yes, backup_dir, ba
     as_json = as_json or ctx.obj.get("as_json")
     given = {"scope": sorted(scope) or None, "backupDir": backup_dir, "backupLevel": backup_level,
              "checkUrls": list(check_urls) or None, "maintenance": maintenance}
+    if save and allow_minor:
+        _output({"status": "error", "message": "--allow-minor cannot be saved; name it in each call that plans with it."},
+                as_json)
+        ctx.exit(1)
     if save:
         try:
             saved = contao_update.save_settings(session_path, given)
@@ -197,11 +205,12 @@ def update(ctx, scope, packages, with_dependencies, plan_id, yes, backup_dir, ba
         result = {"status": "ok", "message": "Lock removed."}
     elif plan_id:
         result = _carry_out(b, plan_id, yes, session, ctx.obj.get("session"), settings)
-    elif not settings["scope"] and not packages:
+    elif not settings["scope"] and not packages and not allow_minor:
         result = contao_update.situation_report(b)
     else:
         result = contao_update.build_plan(b, scope=set(settings["scope"]) if not packages or scope else set(),
-                                          packages=packages, with_dependencies=with_dependencies)
+                                          packages=packages, with_dependencies=with_dependencies,
+                                          allow_minor=allow_minor)
         contao_update.add_manager_hint(result, manager_mod.manager_state(b))
         if result.get("executable"):
             result["planFile"] = contao_update.save_plan(result, session)
