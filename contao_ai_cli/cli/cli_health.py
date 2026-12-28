@@ -83,7 +83,8 @@ def health(ctx, as_json):
         else:
             click.echo(line)
         if contao_status.get("newerBranches"):
-            click.echo(f"            newer branches: {', '.join(contao_status['newerBranches'])}")
+            click.echo(f"            newer branches: {', '.join(contao_status['newerBranches'])}   "
+                       f"(a version jump: contao update --to X.Y)")
 
     if not core_status["reachable"]:
         reason = core_status.get("reason", "unreachable")

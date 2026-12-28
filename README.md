@@ -121,6 +121,22 @@ plan. Cached schemas of the tables the extension changed are refreshed; for any 
 Any other Composer package goes through Composer itself; `health --json` names the exact command
 for the site under `composer.command`. Run it with `--dry-run` first.
 
+### Jumping to a newer Contao branch
+
+`contao update --to` moves Contao to a newer branch, such as 5.3 to 5.7 or 5.7 to 6.0. It plans
+first and changes nothing:
+
+```bash
+contao-ai-cli --session my-site contao update --to 5.7
+```
+
+The plan names every constraint that changes in `composer.json`, every package that moves, the
+extensions that exclude the new version with the release that would fit, and, for Contao 6, your
+own `.html5` templates, which it no longer reads. Exactly that plan is then carried out with
+`contao update --plan <id> --backup-dir <dir> --yes`. If a page is worse afterwards, the
+maintenance mode comes back on. Try it on a test copy first: templates and your own code are
+not adapted.
+
 ### Staying up to date
 
 `contao-ai-cli` prints one line on stderr — `Updates: … - contao-ai-cli health` — the first

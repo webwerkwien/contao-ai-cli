@@ -327,6 +327,7 @@ contao-ai-cli contao update --scope security --json  # plan: fix the known vulne
 contao-ai-cli contao update --scope contao --json    # plan: newest patch of the installed branch
 contao-ai-cli contao update --package scheb/2fa-bundle --json   # plan: exactly these packages
 contao-ai-cli contao update --scope security --allow-minor twig/twig --json   # this one may change its branch
+contao-ai-cli contao update --to 5.7 --json          # plan: jump to a newer Contao branch, see below
 contao-ai-cli contao update --plan <id> --backup-dir <dir> --json        # what --yes would do
 contao-ai-cli contao update --plan <id> --backup-dir <dir> --yes --json  # carry it out
 ```
@@ -424,6 +425,77 @@ released together (`self.version`, e.g. `'scheb/2fa-*'`) together; read the dry 
 `Upgrading` lines, since a partial update can leave a package where it is and exit 0; and
 quote patterns such as `'contao/*'`, which the shell would otherwise expand.
 
+### Jumping to a newer Contao branch: `contao update --to` (v1.25.0)
+
+5.3 to 5.7, or 5.7 to 6.0. **Only when the user asks for it**: a newer branch in `health`
+is no reason to propose one in passing. Recommend a test copy of the site first; templates
+and the project's own code usually need work after a jump, and that work is not part of the plan.
+
+```bash
+contao-ai-cli contao update --to 5.7 --json                              # plan; changes nothing
+contao-ai-cli contao update --to 6.0 --with vendor/extension:^4 --json   # raise an extension in the same plan
+contao-ai-cli contao update --plan <id> --backup-dir <dir> --yes --json  # carry it out
+```
+
+**One step per plan.** Contao 6 is reached from the last 5.x branch only, so 5.3 to 6.0 is
+two plans with a check of the site in between. The newest patch of the installed branch must
+be there and no migration may be open; `reason` and `message` name the command that comes
+first. `--to` goes with `--with` and `--ignore-html5` only, and is never saved.
+
+**What moves:** every Contao package the project requires, and other packages only as far as
+the new version needs it (`--minimal-changes`, Composer 2.7 or newer). Packages Contao no
+longer uses are removed. A constraint in `composer.json` changes only where it excludes the
+new branch; the one of `contao/manager-bundle` always becomes `X.Y.*`.
+
+**The plan's answer** has the fields of `contao update`, and:
+
+| Field | Meaning |
+|---|---|
+| `kind` | `jump` |
+| `from`, `target` | the installed release and the one it would reach |
+| `require` | `{package, from, to}` per constraint that changes in `composer.json` |
+| `branchChanges` | packages other than `contao/*` and `symfony/*` that change their branch |
+| `notes` | what to tell the user with the plan, such as the PHP version the website needs |
+| `followUp` | what is left to do by hand: `upgradeNotes` (link), `html5` and `twig` (own templates that stop working or use a dropped name, for a new major version), `phpFiles` (how many PHP files of its own the project has) |
+| `reason` | why there is no plan, with `message` |
+
+**Reasons:** `bad-target`, `not-newer`, `step-between`, `no-release`, `not-newest-patch`,
+`pending-migrations`, `migrations-unknown`, `php-too-old`, `composer-too-old`, `too-old`,
+`no-version`, `not-managed`, `bad-with`, `blocked`, `html5-templates`, `plugin-not-allowed`,
+`unknown-type`, `target-not-reached`, `unresolved`, `out-of-memory`, `packagist-unreachable`,
+`no-lock`, `unreadable`.
+
+**`blocked`: extensions exclude the new Contao.** Each entry of `blocked` has `package`,
+`installed`, `constraint`, `fits` (its newest release that allows the target, or `null`),
+`direct` (required by the project itself) and `requiredBy`. Nothing is raised on its own: ask
+the user, then name the extension with `--with`. A new major version of an extension can
+change a lot, so read its changelog. Without a fitting release the jump has to wait, or the
+user gives the extension up.
+
+**`html5-templates`:** Contao 6 reads Twig templates only. Rebuild the files in
+`followUp.html5` first. `--ignore-html5` plans the jump anyway; only when the user knowingly
+leaves them behind.
+
+**The PHP of the website is not checked**, only that of the shell; the two can differ. Have
+the user check it in the hosting before the run.
+
+**The run** is the one of `contao update`, with these differences:
+
+- `composer require ... --no-install`; the planned constraints must be the only change in
+  `composer.json`, and no Composer plugin may come in without permission.
+- The backup level is `extended` unless the call names one (a saved `full` stays).
+- For a new major version `contao:filesync` runs before the backup and after the migration
+  (Contao 6 hashes files differently). A failure has `stage: "filesync"`.
+- When a page got worse, the maintenance mode is switched on again: `status: "error"`,
+  `stage: "pages"`. Not with `--no-maintenance`, or when it was already on.
+- `wayBack.together` replaces `code` and `database`: both go back, in the order given.
+  Everything written to the site since the backup is lost, so go back early or not at all.
+- The answer has `from`, `to` and `followUp`, and `schemaSynced`: every cached schema is read
+  again. `nextSteps` names those that could not be.
+
+**Afterwards:** look at the pages and the back end, work through `followUp`, and tell the user
+what is left.
+
 ### `self-update`
 
 Reinstalls contao-ai-cli itself at the newest tag via pipx:
@@ -515,7 +587,7 @@ See "Installing an extension: `contao require`".
 | `installed` | the installed `contao/core-bundle`, or `null` when it could not be read |
 | `latestPatch` | the newest stable release on the installed branch (major.minor), from Packagist |
 | `update_available` | `true` when `latestPatch` is newer than `installed`. **`null` means unknown** (Packagist not reached, version not comparable), never "current" |
-| `newerBranches` | the newest release of each branch above the installed one, oldest first. A version jump, never counted as an update. `null` when unknown |
+| `newerBranches` | the newest release of each branch above the installed one, oldest first. A version jump (`contao update --to X.Y`), never counted as an update. `null` when unknown |
 
 ### `health --json` has a `manager` key (new in v1.21.0)
 

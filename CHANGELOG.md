@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The project adheres to 
 
 This file was reconstructed from the git history and the GitHub releases on 2026-08-24, so entries before that date describe what the tags contain rather than what was written at release time.
 
+## v1.25.0 - 2026-12-28
+
+Works with the same core versions as v1.24.0; nothing new needs contao-ai-core-bundle.
+
+### Added
+
+- **`contao update --to X.Y` moves Contao to a newer branch** (5.3 to 5.7, 5.7 to 6.0): planned
+  first, then exactly that plan with `--plan ID --yes`. The plan names every constraint that
+  changes in `composer.json`, extensions that exclude the target together with the release
+  that would fit, and for Contao 6 the project's own `.html5` templates. `--with
+  VENDOR/PACKAGE[:CONSTRAINT]` raises an extension in the same plan, `--ignore-html5` leaves
+  templates behind knowingly.
+- The run of such a plan synchronises the files around a new major version, switches the
+  maintenance mode on again when a page got worse, gives one way back for code and database
+  together, and reads every cached schema again.
+- `health` names the command next to newer Contao branches.
+
 ## v1.24.0 - 2026-12-28
 
 Works with the same core versions as v1.23.0; nothing new needs contao-ai-core-bundle.
