@@ -373,3 +373,75 @@ def branch_constraints(lock: dict, packages, moves: dict | None = None) -> list[
         branch = (moves or {}).get(name) or branch_of(versions.get(name))
         out.append(f"{name}:{branch}.*" if branch else name)
     return out
+
+
+# --- version jumps ------------------------------------------------------------------------
+
+_WHY_CORE = re.compile(r"^(\S+) (\S+) (requires|conflicts) " + re.escape(CORE) + r" \((.+)\)$")
+
+
+def _part_allows(part: str, v: tuple) -> bool | None:
+    """One piece of a composer.json constraint: `^5.3`, `~5.3.0`, `5.3.*`, `>=5.3`, `5.7.20`, `*`."""
+    part = re.sub(r"-(dev|stable)$", "", part)
+    if part == "*":
+        return True
+    m = re.fullmatch(r"v?(\d+(?:\.\d+)*)\.[*xX]", part)
+    if m:
+        prefix = version_tuple(m.group(1))
+        return v[:len(prefix)] == prefix
+    m = re.fullmatch(r"([\^~])v?(\d+(?:\.\d+)*)", part)
+    if not m:
+        return version_matches(".".join(map(str, v)), part)
+    low = version_tuple(m.group(2))
+    if m.group(1) == "~":
+        keep = max(len(low) - 1, 1)
+    else:  # ^ holds everything up to the first number that is not 0
+        keep = next((i + 1 for i, n in enumerate(low) if n), len(low))
+    high = low[:keep - 1] + (low[keep - 1] + 1,)
+    return _padded(low) <= _padded(v) < _padded(high)
+
+
+def allows(constraint, version) -> bool | None:
+    """Does a composer.json constraint allow this release? None when it cannot be read.
+
+    Ranges with a hyphen and branch names are not read: None, not a guess.
+    """
+    v = version_tuple(version)
+    text = str(constraint or "").strip()
+    if not v or not text:
+        return None
+    verdicts = []
+    for alternative in re.split(r"\s*\|\|?\s*", text):
+        alternative = re.sub(r"@\w+", "", alternative).strip() or "*"
+        if " - " in alternative:
+            verdicts.append(None)
+            continue
+        alternative = re.sub(r"([<>=!]+)\s+", r"\1", alternative)
+        parts = [_part_allows(p, v) for p in re.split(r"[,\s]+", alternative) if p]
+        verdicts.append(False if False in parts else None if None in parts else True)
+    return True if True in verdicts else None if None in verdicts else False
+
+
+def raised_constraint(constraint, version) -> str:
+    """The constraint as it is when it allows `version`, else the same notation for its branch."""
+    if allows(constraint, version):
+        return constraint
+    branch = branch_of(version)
+    if re.fullmatch(r"v?\d+\.\d+\.\*", constraint or ""):
+        return f"{branch}.*"
+    return f"~{branch}.0" if re.fullmatch(r"~v?\d+\.\d+\.\d+", constraint or "") else f"^{branch}"
+
+
+def core_blockers(text: str, lock: dict) -> list[dict]:
+    """Installed packages that `composer why-not contao/core-bundle X` says exclude that version.
+
+    Contao's own packages move along, and the project's own constraints are rewritten by the plan.
+    """
+    versions, moving = locked_versions(lock), set(contao_packages(lock))
+    out = {}
+    for line in (text or "").splitlines():
+        m = _WHY_CORE.match(" ".join(line.split()))
+        if m and m.group(1) in versions and m.group(1) not in moving:
+            out[m.group(1)] = {"package": m.group(1), "installed": versions[m.group(1)], "constraint": m.group(4),
+                               "relation": m.group(3)}
+    return list(out.values())

@@ -148,8 +148,8 @@ def plan_id(lock_hash: str, items: list[str], with_dependencies: bool, changes: 
 def id_of(plan: dict) -> str:
     """The id this plan's content gives. A saved plan that was edited no longer matches its own."""
     items = plan["list"]
-    if plan.get("kind") == "require":
-        items = ["require", *items, *(plan.get("requireFlags") or [])]
+    if plan.get("kind") in ("require", "jump"):
+        items = [plan["kind"], *items, *(plan.get("requireFlags") or [])]
     return plan_id(plan["lockHash"], items, plan.get("withDependencies", False), plan["changes"])
 
 

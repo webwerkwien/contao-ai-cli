@@ -12,6 +12,7 @@ branch, and nothing is removed.
 """
 import json
 import shlex
+from concurrent.futures import ThreadPoolExecutor
 
 from contao_ai_cli.cli.helpers import BACKEND_BUNDLE, CORE_BUNDLE
 from contao_ai_cli.core import package_info, resolver
@@ -19,7 +20,7 @@ from contao_ai_cli.core.contao_update import DRY_RUN_TIMEOUT, not_reloadable, pl
 
 KIND = "require"
 MOVE_FLAGS = ("--update-with-dependencies", "--minimal-changes")
-_NO_MINIMAL_CHANGES = '"--minimal-changes" option does not exist'
+NO_MINIMAL_CHANGES = '"--minimal-changes" option does not exist'
 
 
 def parse_spec(spec: str) -> tuple[str, str | None]:
@@ -32,13 +33,14 @@ def parse_spec(spec: str) -> tuple[str, str | None]:
     return name, constraint.strip() or None
 
 
-def require_command(composer: str, requirement: str, flags, mode: str) -> str:
-    """`mode` is --dry-run (planning, changes nothing) or --no-install (writes composer.json/.lock)."""
+def require_command(composer: str, requirement, flags, mode: str) -> str:
+    """`requirement` is one "name:constraint" or a list of them; `mode` is --dry-run (planning, changes nothing) or --no-install (writes composer.json/.lock)."""
     extra = "".join(f" {f}" for f in flags or ())
-    return f"{composer} require {shlex.quote(requirement)}{extra} {mode} --no-interaction --no-ansi 2>&1"
+    items = " ".join(shlex.quote(r) for r in ([requirement] if isinstance(requirement, str) else requirement))
+    return f"{composer} require {items}{extra} {mode} --no-interaction --no-ansi 2>&1"
 
 
-def dry_run(backend, composer: str, requirement: str, flags=()) -> dict:
+def dry_run(backend, composer: str, requirement, flags=()) -> dict:
     return backend.run_raw(require_command(composer, requirement, flags, "--dry-run"),
                            timeout=DRY_RUN_TIMEOUT, check=False)
 
@@ -94,6 +96,25 @@ def _unsafe_moves(lock, changes) -> list[str]:
     return problems
 
 
+def check_new_packages(backend, composer: str, added, describe=package_info.describe) -> tuple[list[dict], dict | None]:
+    """(what is known about each new package, why they may not come in -- None when they may)."""
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        infos = list(pool.map(lambda c: describe(c["package"], c["to"]), added))
+    for i in infos:
+        if not i["known"]:
+            i["type"] = _type_on_server(backend, composer, i["package"], i["version"])
+    untyped = [i["package"] for i in infos if not i["type"]]
+    if untyped:
+        return infos, {"reason": "unknown-type",
+                       "message": f"Neither Packagist nor Composer on the server says what {', '.join(untyped)} is; it "
+                                  f"could be a Composer plugin. Plan again later, or check the package's repository."}
+    types = {i["package"]: i["type"] for i in infos}
+    if not any(t in resolver.PLUGIN_TYPES for t in types.values()):
+        return infos, None
+    denied = blocked_plugins(types, allow_plugins(backend, composer))
+    return infos, {"reason": "plugin-not-allowed", "message": plugin_message(denied), "plugins": denied} if denied else None
+
+
 def build_plan(backend, spec: str, situation: dict | None = None, describe=package_info.describe) -> dict:
     """The plan to install `spec`. Changes nothing on the site."""
     base = {"kind": KIND, "executable": False}
@@ -129,7 +150,7 @@ def build_plan(backend, spec: str, situation: dict | None = None, describe=packa
     if resolver.unresolved(text):
         flags = list(MOVE_FLAGS)
         second = dry_run(backend, composer, requirement, flags)
-        if _NO_MINIMAL_CHANGES in second["stdout"]:  # Composer below 2.7
+        if NO_MINIMAL_CHANGES in second["stdout"]:  # Composer below 2.7
             flags = flags[:1]
             second = dry_run(backend, composer, requirement, flags)
         text, failed = second["stdout"], second["returncode"] != 0
@@ -170,18 +191,9 @@ def build_plan(backend, spec: str, situation: dict | None = None, describe=packa
                                           f"only. Any other package goes through Composer: {composer} require {package}",
                       info=info)
     added = [c for c in changes if c["action"] == "install" and c["package"] != package and c["package"] not in versions]
-    alongside = [describe(c["package"], c["to"]) for c in added]
-    for i in alongside:
-        if not i["known"]:
-            i["type"] = _type_on_server(backend, composer, i["package"], i["version"])
-    untyped = [i["package"] for i in alongside if not i["type"]]
-    if untyped:
-        return refuse("unknown-type", f"Neither Packagist nor Composer on the server says what {', '.join(untyped)} is; "
-                                      f"it could be a Composer plugin. Plan again later, or check the package's repository.")
-    denied = blocked_plugins({i["package"]: i["type"] for i in alongside}, allow_plugins(backend, composer)) \
-        if any(i["type"] in resolver.PLUGIN_TYPES for i in alongside) else []
+    alongside, denied = check_new_packages(backend, composer, added, describe)
     if denied:
-        return refuse("plugin-not-allowed", plugin_message(denied), plugins=denied)
+        return refuse(denied.pop("reason"), denied.pop("message"), **denied)
 
     notes = []
     if not info["known"]:
