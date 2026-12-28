@@ -145,7 +145,9 @@ def build_plan(backend, package: str, drop_data: bool = False, ignore_usage: boo
                       pendingDrops=found["pendingDrops"], **details)
     if not ignore_usage and (found["usage"] or not found["seen"]):
         message = (f"{package} is still used in {len(found['usage'])} place(s); they would silently show nothing, and pages of "
-                   "its types would be gone. Change them first, or plan with --ignore-usage to leave them behind."
+                   "its types would be gone. " + ("A page that needs one of the chosen templates would answer 500. "
+                                                  if any(u["type"].startswith("template ") for u in found["usage"]) else "")
+                   + "Change them first, or plan with --ignore-usage to leave them behind."
                    if found["usage"] else
                    f"Contao does not show what {package} brings, so where it is used is unknown. Check that with the user, "
                    "then plan with --ignore-usage.")

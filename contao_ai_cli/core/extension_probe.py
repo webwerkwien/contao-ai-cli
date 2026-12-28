@@ -2,8 +2,8 @@
 
 Contao boots twice on the server, once as it is and once without the packages in question:
 the Contao Manager's own `disabled_packages` keeps their bundles out. What only the first
-one knows -- element, module, page and field types, console commands, tables and columns --
-belongs to the extension. Each boot has a cache, build and log folder of its own below
+one knows -- element, module, page and field types, templates, console commands, tables and
+columns -- belongs to the extension. Each boot has a cache, build and log folder of its own below
 var/, removed afterwards; the site's own cache is not touched and nothing is written to the
 database.
 
@@ -88,6 +88,33 @@ try {
                 $out['usage'][$modules[(int) $row['module']]]['elements'][] = (int) $row['id'];
             }
         }
+        // A template chosen in a layout, module or element: without it the page answers 500.
+        if ($ask['templates']) {
+            $known = $chosen = [];
+            foreach ($out['usage'] as $row) $known[$row['table'].'.'.$row['id']] = true;
+            $fields = $db->fetchAllAssociative("SELECT TABLE_NAME AS t, COLUMN_NAME AS c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME LIKE 'tl\\_%' AND DATA_TYPE REGEXP 'char|text|blob' AND (COLUMN_NAME REGEXP '(tpl|template|_layout)$' OR TABLE_NAME = 'tl_layout') ORDER BY TABLE_NAME, ORDINAL_POSITION");
+            $withId = $db->fetchFirstColumn("SELECT TABLE_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND COLUMN_NAME = 'id'");
+            $in = implode(',', array_map([$db, 'quote'], $ask['templates']));
+            foreach ($fields as ['t' => $table, 'c' => $column]) {
+                if (!in_array($table, $withId, true) || in_array($table, $ask['tables'], true) || in_array($column, $ask['columns'][$table] ?? [], true)) continue;
+                $where = $q($column).('tl_layout' === $table ? " <> ''" : " IN ($in)");
+                foreach ($db->fetchAllAssociative('SELECT id, '.$q($column).' AS v FROM '.$q($table)." WHERE $where") as $row) {
+                    $values = @unserialize((string) $row['v'], ['allowed_classes' => false]);
+                    foreach (is_array($values) ? $values : [$row['v']] as $value) {
+                        if (in_array($value, $ask['templates'], true) && !isset($known[$table.'.'.$row['id']])) $chosen[$table][(int) $row['id']][$value] = true;
+                    }
+                }
+            }
+            $names['tl_layout'] = 'name';
+            foreach ($chosen as $table => $records) {
+                ksort($records);
+                foreach ($records as $id => $values) {
+                    $entry = ['table' => $table, 'id' => $id, 'type' => 'template '.implode(', ', array_keys($values))];
+                    if (isset($names[$table])) $entry['name'] = $db->fetchOne('SELECT '.$names[$table].' FROM '.$table.' WHERE id = '.$id);
+                    $out['usage'][] = $entry;
+                }
+            }
+        }
         $out['tables'] = $out['columns'] = [];
         foreach ($ask['tables'] as $table) {
             if (in_array($table, $existing, true)) $out['tables'][$table] = (int) $db->fetchOne('SELECT COUNT(*) FROM '.$q($table));
@@ -125,7 +152,7 @@ try {
             foreach (['/contao/templates', '/src/Resources/contao/templates', '/templates'] as $sub) {
                 if (!is_dir($dir.$sub)) continue;
                 foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir.$sub, FilesystemIterator::SKIP_DOTS)) as $file) {
-                    $templates[$file->getFilename()] = true;
+                    if ('.' !== $file->getFilename()[0]) $templates[$file->getFilename()] = true;
                 }
             }
         }
@@ -153,6 +180,7 @@ try {
         $out['module'] = $flat($GLOBALS['FE_MOD'] ?? []);
         $out['form'] = array_keys($GLOBALS['TL_FFL'] ?? []);
         $out['page'] = array_values(array_unique(array_merge(array_keys($GLOBALS['TL_PTY'] ?? []), $container->has('contao.routing.page_registry') ? $container->get('contao.routing.page_registry')->keys() : [])));
+        $out['templates'] = $container->has('contao.twig.filesystem_loader') ? array_map('strval', array_keys($container->get('contao.twig.filesystem_loader')->getInheritanceChains())) : [];
         $app = new Application($kernel);
         $app->setAutoExit(false);
         $app->setCatchExceptions(false);
@@ -248,7 +276,7 @@ def probe(backend, packages) -> dict:
         tables, columns = dropped(drops)
         types = {kind: only(kind) for kind in KINDS}
         ask = {"types": {KINDS[k]: v for k, v in types.items()}, "tables": tables, "columns": columns or {},
-               "packages": list(packages)}
+               "packages": list(packages), "templates": only("templates")}
         second = backend.run_raw(f"{php} {folder}/probe.php {folder}/with '' inspect 2>/dev/null",
                                  stdin_data=json.dumps(ask), timeout=TIMEOUT, check=False)["stdout"]
         found = next(iter(_answers(second)), {"error": "no answer"})

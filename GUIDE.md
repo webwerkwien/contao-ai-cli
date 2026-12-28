@@ -335,7 +335,9 @@ contao-ai-cli contao remove terminal42/contao-leads --plan <id> --backup-dir <di
    extension is gone shows nothing at all, without an error on the page, and a page of its type
    is no longer found. The back end still opens such a record, with "Unknown option" as its type
    and only name and type to edit; saving keeps the rest. Layouts, articles and the page tree
-   show it like any other, so the plan is the place to find them. Change them first and plan
+   show it like any other, so the plan is the place to find them. An entry of type
+   `template <name>` is a layout, module or element that has one of the extension's templates
+   chosen: without it the pages that need it answer 500, so choose another first. Change them first and plan
    again, or plan with `--ignore-usage` once the user has agreed to leave them behind.
 3. **Ask about what cannot be found:** insert tags and links in texts. `code` and `templates`
    are hits of a text search: look at the files before you call them a problem.
@@ -352,7 +354,7 @@ contao-ai-cli contao remove terminal42/contao-leads --plan <id> --backup-dir <di
 
 | Field | Meaning |
 |---|---|
-| `usage` | `{table, id, pid, type, name}`; modules also `layouts` and `elements` (ids that include them) |
+| `usage` | `{table, id, pid, type, name}`; `type` is `template <name>` for a chosen template (without `pid`); modules also `layouts` and `elements` (ids that include them) |
 | `types`, `commands` | element, module, page and form field types and console commands that go |
 | `data` | (empty, `0` and the default of a column do not count as filled) `{tables: {name: rows}, columns: {table: {column: filled values}}, inside: {table: content elements}}`; `inside` counts elements placed in the extension's records, which `--drop-data` leaves behind in `tl_content` without a parent |
 | `drops` | the statements that would delete them; a `DROP INDEX` is carried out by the normal migration also when the data stays |

@@ -94,6 +94,14 @@ def test_use_can_be_left_behind_knowingly():
     assert cr.usage_text(MODULE) == "tl_module 7 (gallery_list) 'List', in layout 3; in element 12"
 
 
+def test_a_template_chosen_in_a_layout_is_use():
+    layout = {"table": "tl_layout", "id": 3, "pid": 1, "type": "template js_gallery", "name": "Default"}
+    p = plan_for(probed=found(usage=[layout]))
+    assert p["reason"] == "in-use" and "500" in p["message"]
+    assert cr.usage_text(layout) == "tl_layout 3 (template js_gallery) 'Default'"
+    assert "500" not in plan_for(probed=found(usage=[MODULE]))["message"]
+
+
 def test_other_pending_deletions_do_not_stop_a_plan_that_keeps_the_data():
     assert plan_for(probed=found(pendingDrops=["DROP TABLE tl_old"]))["executable"]
 

@@ -10,9 +10,9 @@ from contao_ai_cli.core import extension_probe as ep
 from contao_ai_cli.utils.contao_backend import ContaoBackendError
 
 FULL = {"bundles": ["Core", "Gallery"], "content": ["text", "gallery"], "module": ["login", "gallery_list"], "form": ["text"],
-        "page": ["regular"], "commands": ["cache:clear", "gallery:sync"], "schema": []}
+        "page": ["regular"], "commands": ["cache:clear", "gallery:sync"], "schema": [], "templates": ["fe_page", "js_gallery"]}
 DROPS = ["DROP TABLE tl_gallery", "ALTER TABLE tl_page DROP galleryId, DROP galleryMode", "DROP INDEX gallery ON tl_page"]
-WITHOUT = {**FULL, "bundles": ["Core"], "content": ["text"], "module": ["login"], "commands": ["cache:clear"], "schema": DROPS}
+WITHOUT = {**FULL, "bundles": ["Core"], "content": ["text"], "module": ["login"], "commands": ["cache:clear"], "schema": DROPS, "templates": ["fe_page"]}
 FOUND = {"usage": [{"table": "tl_module", "id": 7, "pid": 1, "type": "gallery_list", "name": "List", "layouts": [3], "elements": []}],
          "tables": {"tl_gallery": 4}, "columns": {"tl_page": {"galleryId": 2, "galleryMode": 0}}, "inside": {"tl_gallery": 3}, "code": ["src/X.php"],
          "templates": []}
@@ -44,7 +44,7 @@ def test_the_difference_belongs_to_the_extension():
     assert r["data"]["inside"] == {"tl_gallery": 3} and r["data"]["tables"] == {"tl_gallery": 4} and r["usage"][0]["layouts"] == [3]
     assert b.asked == [{"types": {"tl_content": ["gallery"], "tl_module": ["gallery_list"], "tl_page": [], "tl_form_field": []},
                         "tables": ["tl_gallery"], "columns": {"tl_page": ["galleryId", "galleryMode"]},
-                        "packages": ["acme/gallery", "acme/helper"]}]
+                        "packages": ["acme/gallery", "acme/helper"], "templates": ["js_gallery"]}]
 
 
 def test_what_was_pending_before_is_not_the_extensions():
