@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The project adheres to 
 
 This file was reconstructed from the git history and the GitHub releases on 2026-08-24, so entries before that date describe what the tags contain rather than what was written at release time.
 
+## v1.26.0 - 2026-12-28
+
+Works with the same core versions as v1.25.0; nothing new needs contao-ai-core-bundle.
+
+### Added
+
+- **`contao remove <vendor/package>` removes one Contao extension**: planned first, then exactly
+  that plan with `--plan ID --yes`, with the backup, checks and way back of `contao require`. The
+  plan names the elements, modules, pages and form fields that still use the extension, the
+  layouts that include its modules, project files that name its classes, and its tables and
+  columns with what is in them.
+- A plan for an extension that is still used is refused; `--ignore-usage` plans it knowingly.
+- The extension's tables and columns stay. `--drop-data` plans to delete them too, through
+  Contao's own migration and only while its list is the planned one.
+- Refused before Composer runs: a package another one needs, and one `composer.json` does not
+  name. Composer would update other packages instead.
+
 ## v1.25.0 - 2026-12-28
 
 Works with the same core versions as v1.24.0; nothing new needs contao-ai-core-bundle.

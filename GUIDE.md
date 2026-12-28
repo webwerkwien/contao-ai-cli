@@ -277,7 +277,7 @@ it explains more:
 | `nextSteps` | what is left to do |
 
 **Afterwards** the extension is installed, not set up: modules, elements and settings are
-still to be made. There is no command that removes an extension. After the way back its
+still to be made. `contao remove` takes it out again, see below. After the way back its
 tables stay in the database, and after restoring the code alone also its columns; they do no
 harm, and `contao migrate --dry-run` lists them as `DROP` statements (Contao 5.7 may list a
 `PrepareForOutputEncodingMigration` with them).
@@ -314,6 +314,62 @@ generic write for foreign tables.
 > `scale: null`, and DBAL 4 refuses it with a `TypeError` the listener does not catch. The
 > back-end module of the catalog stops working too. v4 (`catalog-manager-bundle`) does not
 > have this. Seen on Contao 5.7.15 with DBAL 4.4.5.
+
+### Removing an extension: `contao remove` (v1.26.0)
+
+The counterpart, with the same plan, backup, checks and maintenance mode. **Whether an extension
+goes, and whether its data goes with it, is the user's decision.**
+
+```bash
+contao-ai-cli contao remove terminal42/contao-leads --json                  # plan; changes nothing
+contao-ai-cli contao remove terminal42/contao-leads --ignore-usage --json   # plan although it is still used
+contao-ai-cli contao remove terminal42/contao-leads --drop-data --json      # plan to delete its tables and columns too
+contao-ai-cli contao remove terminal42/contao-leads --plan <id> --backup-dir <dir> --yes --json  # carry it out
+```
+
+**The order:**
+
+1. **Plan.** Contao starts twice beside the site, with and without the extension, in folders of
+   its own that are removed afterwards. The difference is what belongs to the extension.
+2. **`reason: in-use`?** Show the user every entry of `usage`. An element or module whose
+   extension is gone shows nothing at all, without an error on the page, and a page of its type
+   is no longer found. Change them first and plan again, or plan with `--ignore-usage` once the
+   user has agreed to leave them behind.
+3. **Ask about what cannot be found:** insert tags and links in texts. `code` and `templates`
+   are hits of a text search: look at the files before you call them a problem.
+4. **Data.** `data` names every table with its rows and every column with the number of filled
+   values. They stay by default, and the extension finds them again when it is installed later.
+   Plan with `--drop-data` only when the user has seen these numbers and wants them deleted.
+5. **Carry out** with the package name, `--plan <id>` and `--yes`. The run reads the use again
+   first and stops if the extension is used in more places than the plan says.
+
+**The plan's answer** has the fields of `contao update`, and:
+
+| Field | Meaning |
+|---|---|
+| `usage` | `{table, id, pid, type, name}`; modules also `layouts` and `elements` (ids that include them) |
+| `types`, `commands` | element, module, page and form field types and console commands that go |
+| `data` | `{tables: {name: rows}, columns: {table: {column: filled values}}}` |
+| `drops` | the statements that would delete them |
+| `code`, `templates` | project files that name its classes; own templates with the name of one of its templates |
+| `seen` | `false`: Contao does not show what the package brings, so use and data are unknown |
+
+| `reason` | Meaning |
+|---|---|
+| `still-needed` | another package needs it (`neededBy`) |
+| `not-required` | installed, but `composer.json` does not name it under `require` |
+| `not-removable` | Contao itself, or the core bundle this CLI works through |
+| `needed-by-config` | Contao does not start without it, usually because `config/` still holds its settings; the message says where |
+| `site-does-not-boot`, `probe-failed` | the comparison did not work; as `message` says |
+| `usage-unknown`, `data-unknown` | `seen` is `false` |
+| `other-data-pending` | Contao already lists other tables or columns for deletion; `--drop-data` would take them along |
+| `moves-too-much` | other packages would change |
+
+**The run's answer** adds `dropData`: `{dropped}` with the statements carried out, or `{kept}`
+with the reason when Contao's list was no longer the planned one (then nothing was deleted).
+**Way back:** without `--drop-data` the code alone (`wayBack.code`). Once data was deleted, code
+and database only go back together (`wayBack.together`), which loses everything written since
+the backup.
 
 ### Updating Contao: `contao update` (v1.22.0)
 
