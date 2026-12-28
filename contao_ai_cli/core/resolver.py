@@ -5,6 +5,7 @@ Everything here works on text or parsed JSON that the caller fetched: `composer 
 "Could not tell" is kept apart from "nothing found" throughout: None is never an empty
 answer, and an unknown version never counts as fixed.
 """
+import fnmatch
 import json
 import re
 
@@ -224,6 +225,71 @@ def left_behind(packages, changes, findings) -> list[str]:
     return [p for p in packages if (findings or {}).get(p) and p not in moved]
 
 
+# --- composer require -------------------------------------------------------------------
+
+CONTAO_TYPES = ("contao-bundle", "contao-module")
+PLUGIN_TYPES = ("composer-plugin", "composer-installer")
+_REQUIRES = re.compile(r"^\s*- (\S+?)(?:\[([^\]]*)\]| (\S+)) requires? (\S+) (.+?) -> (.*)$", re.M)
+_FIXED_TO = re.compile(r"fixed to (\S+)")
+
+
+def chosen_constraint(text: str, package: str) -> str | None:
+    """The constraint `composer require` writes when none was given: "Using version ^3.2 for x/y"."""
+    m = re.search(rf"^Using version (.+?) for {re.escape(package)}\s*$", text or "", re.M)
+    return m.group(1).strip() if m else None
+
+
+def is_unstable(version) -> bool:
+    return bool(_UNSTABLE.search(str(version or "").split(" ")[0]))
+
+
+def require_refusal(text: str, package: str) -> dict | None:
+    """Why Composer cannot install `package`: {"reason", "message"}, or None when its text does not say.
+
+    Composer explains every release back to the first one. Only what it says about the newest
+    stable release counts; the older ones were passed over anyway.
+    """
+    flat = " ".join((text or "").split())
+    if re.search(r"Could not find (?:a matching version of )?package " + re.escape(package) + r"(?![\w/-]|\.\w)", flat):
+        return {"reason": "not-found",
+                "message": f"Composer finds no installable release of {package}. Check the exact name; a package "
+                           f"outside Packagist needs its repository in composer.json first."}
+    found = []
+    for m in _REQUIRES.finditer(text or ""):
+        name, several, one, needs, constraint, rest = m.groups()
+        if name != package or rest.startswith("satisfiable by"):
+            continue
+        stable = [v.strip() for v in (several or one or "").split(",") if _PLAIN.fullmatch(v.strip())]
+        if stable:
+            found.append((max(stable, key=version_tuple), needs, constraint, rest))
+    if not found:
+        return None
+    newest = max((f[0] for f in found), key=version_tuple)
+    _, needs, constraint, rest = next(f for f in found if f[0] == newest)
+    entry = {"release": newest, "needs": needs, "constraint": constraint}
+    fixed = _FIXED_TO.search(rest)
+    has = f"; this site has {fixed.group(1)}" if fixed else ""
+    if needs == "php":
+        m = re.search(r"your php version \(([^;)]+)", rest)
+        return {**entry, "reason": "php-version",
+                "message": f"{package} {newest} needs PHP {constraint}" + (f"; this site has {m.group(1)}." if m else ".")}
+    if needs.startswith("ext-"):
+        return {**entry, "reason": "php-extension",
+                "message": f"{package} {newest} needs the PHP extension {needs[4:]}, which is missing."}
+    if needs.startswith("contao/"):
+        return {**entry, "reason": "contao-version",
+                "message": f"{package} {newest} needs {needs} {constraint}{has}."}
+    return {**entry, "reason": "other-package", "message": f"{package} {newest} needs {needs} {constraint}{has}."}
+
+
+def plugin_allowed(package: str, allow) -> bool:
+    """Is a Composer plugin decided on in `allow-plugins`? An explicit false counts: Composer then
+    skips the plugin; only one it finds no entry for stops the installation."""
+    if isinstance(allow, bool):
+        return True
+    return any(fnmatch.fnmatchcase(package, pattern) for pattern in (allow or {}))
+
+
 # --- composer.lock ----------------------------------------------------------------------
 
 
@@ -233,6 +299,10 @@ def _lock_packages(lock: dict) -> list[dict]:
 
 def locked_versions(lock: dict) -> dict:
     return {p.get("name"): p.get("version") for p in _lock_packages(lock) if p.get("name")}
+
+
+def locked_types(lock: dict) -> dict:
+    return {p.get("name"): p.get("type") for p in _lock_packages(lock) if p.get("name")}
 
 
 def self_version_siblings(lock: dict, packages) -> set:
