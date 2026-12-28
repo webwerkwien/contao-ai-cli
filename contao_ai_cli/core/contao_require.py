@@ -235,15 +235,23 @@ _JSON_DIFF_PHP = (
 )
 
 
-def json_differences(backend, backup_dir: str, plan: dict) -> list[str]:
-    """[] when the planned requirements are the only change in composer.json, and are all there."""
+def compare_json(backend, backup_dir: str) -> dict | None:
+    """{other, require, now}: what differs between composer.json and its copy in the backup; None when unreadable."""
     out = backend.run_raw(f"{shlex.quote(backend.php_path)} -r '{_JSON_DIFF_PHP}' "
                           f"{shlex.quote(backup_dir + '/composer.json')}", check=False)["stdout"]
     try:
         diff = json.loads(out[out.find("{"):])
-        other, require, now = diff["other"], dict(diff["require"]), dict(diff.get("now") or diff["require"])
+        return {"other": diff["other"], "require": dict(diff["require"]), "now": dict(diff.get("now") or diff["require"])}
     except (ValueError, KeyError, TypeError):
+        return None
+
+
+def json_differences(backend, backup_dir: str, plan: dict) -> list[str]:
+    """[] when the planned requirements are the only change in composer.json, and are all there."""
+    diff = compare_json(backend, backup_dir)
+    if diff is None:
         return ["composer.json could not be compared with the backup"]
+    other, require, now = diff["other"], diff["require"], diff["now"]
     problems = [f"composer.json: {k} changed, not in the plan" for k in other]
     for name, _, constraint in (item.partition(":") for item in plan["list"]):
         require.pop(name, None)

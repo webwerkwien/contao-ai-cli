@@ -5,7 +5,7 @@ from pathlib import Path
 
 import click
 
-from contao_ai_cli.core import (contao_jump, contao_ops, contao_require, contao_update, dca_schema, manager as manager_mod, session as session_mod,
+from contao_ai_cli.core import (contao_jump, contao_ops, contao_remove, contao_require, contao_update, dca_schema, manager as manager_mod, session as session_mod,
                                 site_check, update_backup, update_run)
 from contao_ai_cli.core.status import cli_prefix
 from contao_ai_cli.utils.contao_backend import ContaoBackendError
@@ -128,7 +128,7 @@ def _plan_text(plan: dict) -> str:
     """The plan as a person reads it; --json carries every field."""
     if plan.get("status") == "error":
         extra = [f"  blocked {b['package']}: {b['message']}" for b in plan.get("blocked") or []] + _follow_up_text(plan) \
-            if update_run.is_jump(plan) else []
+            if update_run.is_jump(plan) else _removal_text(plan) if plan.get("usage") else []
         return "\n".join([f"[ERROR] {plan.get('message')}", *extra]) + (
             f"\n\n{plan['composer']}" if plan.get("composer") else "")
     if "id" not in plan:
@@ -144,6 +144,8 @@ def _plan_text(plan: dict) -> str:
         lines += _extension_text(plan)
     elif update_run.is_jump(plan):
         lines += _jump_text(plan)
+    elif update_run.is_remove(plan):
+        lines += [f"composer remove {plan['package']}", *_removal_text(plan)]
     elif plan["list"]:  # a bare "composer update" would read as: update everything
         lines.append("composer update " + " ".join(plan["list"]))
     for c in plan["changes"]:
@@ -177,6 +179,17 @@ def _follow_up_text(plan: dict) -> list[str]:
     lines = [f"  own .html5 template, no effect in the new version: {t}" for t in todo["html5"]]
     lines += [f"  Twig template with a name the new version drops: {t}" for t in todo["twig"]]
     return lines + [f"  what changes for templates and own code ({todo['phpFiles']} PHP files here): {todo['upgradeNotes']}"]
+
+
+def _removal_text(plan: dict) -> list[str]:
+    """Where the extension is used, and what it stores."""
+    lines = [f"  used: {contao_remove.usage_text(u)}" for u in plan["usage"]]
+    fate = "deleted" if plan["dropData"] else "stays"
+    lines += [f"  data, {fate}: table {t} ({n} rows)" for t, n in plan["data"]["tables"].items()]
+    for table, columns in plan["data"]["columns"].items():
+        filled = ", ".join(f"{c} ({n} filled)" if n else c for c, n in columns.items())
+        lines.append(f"  data, {fate}: {table}: {filled}")
+    return lines + [f"  note: {n}" for n in plan.get("notes") or []]
 
 
 def _extension_text(plan: dict) -> list[str]:
@@ -315,6 +328,53 @@ def require(ctx, package, plan_id, yes, backup_dir, backup_level, check_urls, ma
         ctx.exit(1)
 
 
+@contao_group.command("remove")
+@click.argument("package", metavar="VENDOR/PACKAGE")
+@click.option("--drop-data", is_flag=True, help="Plan to delete the extension's tables and columns too (default: they stay)")
+@click.option("--ignore-usage", is_flag=True, help="Plan the removal although the extension is still used on the site")
+@click.option("--plan", "plan_id", help="Carry out this plan for PACKAGE (shows what would happen unless --yes)")
+@click.option("--yes", is_flag=True, help="With --plan: really carry it out")
+@click.option("--backup-dir", help="Folder on the server for the backup (outside the public folder)")
+@click.option("--backup-level", type=click.Choice(update_backup.LEVELS), default="extended", show_default=True,
+              help="basic (database, composer.json/.lock), extended (+templates, config, src, contao), full (+files)")
+@click.option("--check-url", "check_urls", multiple=True,
+              help="Page to check before and after (repeatable); default: the domains of the root pages")
+@click.option("--maintenance/--no-maintenance", default=None,
+              help="Switch the maintenance mode on during the removal (default: on)")
+@click.option("--json", "as_json", is_flag=True)
+@click.pass_context
+def remove(ctx, package, drop_data, ignore_usage, plan_id, yes, backup_dir, backup_level, check_urls, maintenance, as_json):
+    """Plan the removal of one Contao extension, or carry out a plan with --plan ID --yes."""
+    session_path = ctx.obj.get("session") or session_mod.DEFAULT_SESSION_FILE
+    session = Path(session_path).stem
+    as_json = as_json or ctx.obj.get("as_json")
+    if yes and not plan_id:
+        raise click.UsageError("--yes needs --plan ID: plan first, show the plan, then carry out exactly that one.")
+    if plan_id and (drop_data or ignore_usage):
+        raise click.UsageError("--drop-data and --ignore-usage belong to the planning; a plan holds what was chosen then.")
+    given = {"backupDir": backup_dir, "backupLevel": backup_level, "checkUrls": list(check_urls) or None,
+             "maintenance": maintenance}
+    settings = contao_update.resolve_settings(contao_update.load_settings(session_path), given)
+    b = _get_backend(session_path)
+    if plan_id:
+        plan = contao_update.load_plan(plan_id)
+        if plan and update_run.is_remove(plan) and plan["package"] != package:
+            result = {"status": "error", "code": 1, "planId": plan_id,
+                      "message": f"This plan removes {plan['package']}, not {package}. Nothing was changed."}
+        else:
+            result = _carry_out(b, plan_id, yes, session, ctx.obj.get("session"), settings, contao_remove.KIND)
+        if yes and result.get("package"):
+            result.update(_after_removal(b, result, session_path, _session_arg(ctx.obj.get("session"))))
+    else:
+        result = contao_remove.build_plan(b, package, drop_data=drop_data, ignore_usage=ignore_usage)
+        if result["executable"]:
+            contao_update.add_manager_hint(result, manager_mod.manager_state(b))
+            result["planFile"] = contao_update.save_plan(result, session)
+    _output(result if as_json or plan_id else {"output": _plan_text(result)}, as_json)
+    if result.get("status") == "error":
+        ctx.exit(1)
+
+
 def _wrong_package(plan, spec) -> str | None:
     """The package is named again to carry a plan out: that is the confirmation of its exact name."""
     try:
@@ -347,6 +407,19 @@ def _after_jump(b, session_path, session_arg) -> dict:
          "reason": f"The cached schema of {t} is from the older Contao and could not be refreshed."} for t in failed]}
 
 
+def _after_removal(b, result, session_path, session_arg) -> dict:
+    """The extension's tables have no schema any more; other tables have fewer fields."""
+    cached = set(dca_schema.cached_tables(session_path))
+    gone = sorted(cached & set(result["data"]["tables"]))
+    for table in gone:
+        dca_schema.forget(table, session_path)
+    synced, failed = _refresh_schemas(b, sorted(cached & set(result["data"]["columns"])), session_path)
+    prefix = cli_prefix(session_arg)
+    return {"schemaSynced": synced, "schemaForgotten": gone, "nextSteps": [
+        {"command": f"{prefix} schema sync {t}", "optional": False,
+         "reason": f"The extension's fields are gone from {t}; its cached schema could not be refreshed."} for t in failed]}
+
+
 def _after_install(b, result, session_path, session_arg) -> dict:
     """Refresh the cached schema of changed tables, and say what is left to do."""
     changed = (result.get("migrate") or {}).get("tables", {}).get("changed", [])
@@ -372,7 +445,7 @@ def _carry_out(b, plan_id, yes, session, session_arg, settings, kind="update"):
                 "message": "No backup folder set; nothing starts without one. Ask the user where "
                            "backups of this site belong (outside the public folder), then pass --backup-dir "
                            + ("(`contao update --backup-dir ... --save` keeps it for this site)."
-                              if kind == contao_require.KIND else "(with --save to keep it for this site).")}
+                              if kind != "update" else "(with --save to keep it for this site).")}
     options = {"backupDir": backup_dir, "backupLevel": settings["backupLevel"], "maintenance": settings["maintenance"]}
     urls = settings["checkUrls"] or site_check.default_urls(b)
     if not yes:

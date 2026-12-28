@@ -246,6 +246,14 @@ def sync_all(backend: ContaoBackend, session_path: str,
     return results
 
 
+def forget(table: str, session_path: str) -> None:
+    """Remove the cached schema of a table that is gone."""
+    try:
+        os.remove(_schema_path(table, session_path))
+    except FileNotFoundError:
+        pass
+
+
 def cached_tables(session_path: str) -> list[str]:
     """The tables whose schema is stored for this session."""
     try:

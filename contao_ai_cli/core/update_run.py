@@ -1,10 +1,13 @@
-"""Carrying out a `contao update` or `contao require` plan (v1.22.0, v1.24.0) -- exactly that
+"""Carrying out a `contao update`, `contao require` or `contao remove` plan -- exactly that
 plan, or nothing. They differ in how Composer is asked (steps 2 and 4); the rest is shared.
 
 A jump to a newer Contao branch (`contao update --to`, v1.25.0) differs in four more points:
 no migration may be open, the files are synchronised before the backup and after the migration
 when the major version changes (Contao 6 hashes files differently), the maintenance mode comes
 back on when a page got worse, and code and database only go back together.
+
+A removal (`contao remove`, v1.26.0) asks again before the backup where the extension is used,
+may only take packages away, and deletes its tables after the migration when the plan says so.
 
 Order:
   1. lock on the server (`mkdir`, atomic), so a second run cannot start beside one
@@ -35,7 +38,7 @@ import secrets
 import shlex
 
 from contao_ai_cli.cli.helpers import CORE_BUNDLE
-from contao_ai_cli.core import contao_jump, contao_require, contao_update, resolver, site_check, update_backup
+from contao_ai_cli.core import contao_jump, contao_remove, contao_require, contao_update, resolver, site_check, update_backup
 from contao_ai_cli.core.bundles import run_migrations
 from contao_ai_cli.core.ext import run_json_or_raw
 from contao_ai_cli.utils.contao_backend import ContaoBackendError
@@ -133,12 +136,23 @@ def is_jump(plan: dict) -> bool:
     return plan.get("kind") == contao_jump.KIND
 
 
+def is_remove(plan: dict) -> bool:
+    return plan.get("kind") == contao_remove.KIND
+
+
+def kind_of(plan: dict) -> str:
+    """The command a plan belongs to: `update` (a jump too), `require` or `remove`."""
+    return plan["kind"] if is_require(plan) or is_remove(plan) else "update"
+
+
 def _uses_require(plan: dict) -> bool:
     """Extensions and jumps change composer.json, so Composer is asked with `require`."""
     return is_require(plan) or is_jump(plan)
 
 
 def _dry_run(backend, composer: str, plan: dict) -> str:
+    if is_remove(plan):
+        return contao_remove.dry_run(backend, composer, plan["package"])["stdout"]
     if _uses_require(plan):
         return contao_require.dry_run(backend, composer, plan["list"], plan.get("requireFlags"))["stdout"]
     return contao_update._dry_run(backend, composer, plan["list"], plan.get("withDependencies", False))
@@ -146,6 +160,8 @@ def _dry_run(backend, composer: str, plan: dict) -> str:
 
 def _resolve_command(composer: str, plan: dict) -> str:
     """Writes composer.lock (and composer.json for an extension or a jump), installs nothing."""
+    if is_remove(plan):
+        return contao_remove.remove_command(composer, plan["package"], "--no-install")
     if _uses_require(plan):
         return contao_require.require_command(composer, plan["list"], plan.get("requireFlags"), "--no-install")
     items = " ".join(shlex.quote(i) for i in plan["list"])
@@ -156,6 +172,8 @@ def _resolve_command(composer: str, plan: dict) -> str:
 def _differences(backend, composer: str, plan: dict, backup: dict) -> list[str]:
     lock = locked_now(backend)
     found = lock_matches_plan(lock, plan)
+    if is_remove(plan):
+        found += contao_remove.json_differences(backend, backup["dir"], plan["package"], contao_require.compare_json)
     if _uses_require(plan):
         found += contao_require.json_differences(backend, backup["dir"], plan)
         found += contao_require.lock_problems(backend, composer, lock, plan["lockedBefore"])
@@ -194,8 +212,9 @@ def _cli(session: str | None) -> str:
     return "contao-ai-cli" + (f" --session {shlex.quote(session)}" if session else "")
 
 
-def _jump_back(cli: str, d: str, backup: dict, composer: str, php: str, migrated: bool, new_tables) -> dict:
-    """The way back from a jump. `new_tables`: those that were not there before it, None when unknown.
+def _jump_back(cli: str, d: str, backup: dict, composer: str, php: str, migrated: bool, new_tables,
+               why: str = "the older Contao cannot be relied on with the migrated database") -> dict:
+    """The way back from a jump, or from a removal that deleted data. `new_tables`: those that were not there before it, None when unknown.
 
     A dump restores only the tables it holds. Those the newer Contao created would stay, and
     one of them (`prepare_for_output_encoding`) records which texts are converted: left
@@ -213,8 +232,7 @@ def _jump_back(cli: str, d: str, backup: dict, composer: str, php: str, migrated
         " Which tables the newer Contao created is not known: before the next jump, drop those that "
         "`contao:migrate --dry-run` then lists as DROP TABLE and that were not there before.")
     return {
-        "note": "Code and database go back together: the older Contao cannot be relied on with the migrated "
-                "database. Run these in this order." + unknown,
+        "note": f"Code and database go back together: {why}. Run these in this order." + unknown,
         "together": [*code, *drop, f"cp {d}/{shlex.quote(backup['database'])} var/backups/   # if Contao has pruned it",
                      f"{cli} backup restore {backup['database']}", f"{cli} contao migrate", *end],
         "warning": "Restoring the database loses everything written to it since the backup "
@@ -223,13 +241,20 @@ def _jump_back(cli: str, d: str, backup: dict, composer: str, php: str, migrated
 
 
 def way_back(session: str | None, backup: dict | None, composer: str, plan: dict | None = None,
-             php: str = "php", migrated: bool = False, new_tables=None) -> dict:
-    """The exact commands to go back -- code and database apart."""
+             php: str = "php", migrated: bool = False, new_tables=None, dropping: bool = False) -> dict:
+    """The exact commands to go back -- code and database apart. `dropping`: a removal deletes, or may have deleted, data."""
     if not backup or not backup.get("dir"):
         return {"message": "No backup was made, so there is no way back from one."}
     d = shlex.quote(backup["dir"])
     if is_jump(plan or {}):
         return _jump_back(_cli(session), d, backup, composer, php, migrated, new_tables)
+    if is_remove(plan or {}):
+        if dropping:
+            return _jump_back(_cli(session), d, backup, composer, php, True, (),
+                              "the extension's tables and columns were deleted, or may have been")
+        return {"note": "The extension's data was not touched, so the code alone brings it back.",
+                "code": [f"cp {d}/composer.json {d}/composer.lock .", f"{composer} install --no-interaction",
+                         f"{_cli(session)} contao migrate", f"{_cli(session)} cache clear"]}
     note = {"note": "Going back with the code alone leaves the extension's tables and columns in the database; "
                     "they do no harm there."} if is_require(plan or {}) else {}
     return {
@@ -248,12 +273,15 @@ def preview(plan: dict, options: dict) -> dict:
     files = is_jump(plan) and contao_jump.crosses_major(plan)
     steps = ["lock on the server", "dry run again, stop if anything differs from the plan",
              *(["contao:filesync"] if files else []),
+             *(["use of the extension read again, stop if it is used in more places"] if is_remove(plan) else []),
              f"backup ({options['backupLevel']}) to {options['backupDir']}",
              "pages and prod log read",
-             "composer require --no-install, composer.json and composer.lock checked against the plan"
-             if _uses_require(plan) else "composer update --no-install, composer.lock checked against the plan"]
+             f"composer {'remove' if is_remove(plan) else 'require'} --no-install, composer.json and composer.lock checked "
+             "against the plan" if _uses_require(plan) or is_remove(plan) else "composer update --no-install, composer.lock checked against the plan"]
     steps += ["maintenance mode on"] if options["maintenance"] else []
-    steps += ["composer install", "contao:migrate (no DROP)", *(["contao:filesync"] if files else []), "cache clear"]
+    steps += ["composer install", "contao:migrate (no DROP)", *(["contao:filesync"] if files else []),
+              *([f"{len(plan['drops'])} DROP statement(s) of the plan, if Contao's list is still the same"]
+                if plan.get("dropData") else []), "cache clear"]
     steps += ["maintenance mode off (only if it was off before)"] if options["maintenance"] else []
     steps += ["composer.lock, composer audit, pages and prod log checked again"]
     steps += ["maintenance mode on again if a page got worse"] if is_jump(plan) and options["maintenance"] else []
@@ -264,10 +292,10 @@ def preview(plan: dict, options: dict) -> dict:
 
 def check_plan(plan: dict | None, session: str, kind: str = "update") -> str | None:
     if plan is None:
-        return "No such plan. Make one with " + ("`contao require <package>`" if kind == contao_require.KIND
-                                                 else "`contao update --scope ...`") + " first."
-    if is_require(plan) != (kind == contao_require.KIND):
-        right = f"contao require {plan.get('package')}" if is_require(plan) else "contao update"
+        return "No such plan. Make one with " + ("`contao update --scope ...`" if kind == "update"
+                                                 else f"`contao {kind} <package>`") + " first."
+    if kind_of(plan) != kind:
+        right = "contao update" if kind_of(plan) == "update" else f"contao {kind_of(plan)} {plan.get('package')}"
         return f"This plan belongs to `{right} --plan {plan.get('id')}`."
     if plan.get("session") != session:
         return f"This plan was made for session {plan.get('session')!r}, not {session!r}."
@@ -363,6 +391,10 @@ def _run(backend, plan, report, progress, backup_dir, backup_level, check_urls, 
         if still_open or situation["pendingMigrations"] is None:
             return {**report, "stage": "recheck", "message": "Migrations are open, or could not be read: "
                     f"{', '.join(still_open) or 'unknown'}. Run `contao migrate` first. Nothing was changed."}
+    if is_remove(plan):
+        problem = contao_remove.probe_again(backend, plan)
+        if problem:
+            return {**report, "stage": "recheck", "message": f"{problem} Nothing was changed; make a new plan."}
     files = is_jump(plan) and contao_jump.crosses_major(plan)
 
     # 3. backup folder, pages, log, backup
@@ -406,7 +438,7 @@ def _run(backend, plan, report, progress, backup_dir, backup_level, check_urls, 
         return {**report, "stage": "resolve", "wayBack": back, "differences": differences, "lockKept": not ok,
                 "composer": resolved["stdout"][-3000:],
                 "message": ("Composer did not resolve to the plan; " if differences else
-                            f"composer {'require' if _uses_require(plan) else 'update'} failed; ")
+                            f"composer {'remove' if is_remove(plan) else 'require' if _uses_require(plan) else 'update'} failed; ")
                            + ("composer.lock was put back from the backup. vendor/ and the database were not "
                               "touched." if ok else "putting composer.lock back did not succeed: composer.json and "
                               "composer.lock may not match the installed vendor/. The lock stays until the code is "
@@ -445,6 +477,16 @@ def _run(backend, plan, report, progress, backup_dir, backup_level, check_urls, 
         back = report["wayBack"] = way_back(session, backup, composer, plan, shlex.quote(backend.php_path), True, new)
     if "error" in migrate:
         return failed("migrate", f"contao:migrate failed: {migrate['error']}.")
+    if is_remove(plan) and plan.get("dropData"):
+        # Named before it starts: a broken connection must not leave the way back without the database.
+        without = back
+        back = report["wayBack"] = way_back(session, backup, composer, plan, shlex.quote(backend.php_path), dropping=True)
+        step("drop")
+        report["dropData"] = contao_remove.drop_data(backend, plan["drops"])
+        if "error" in report["dropData"]:
+            return failed("drop", f"Deleting the extension's data failed: {report['dropData']['error']}.")
+        if "kept" in report["dropData"]:
+            back = report["wayBack"] = without
     if files:
         step("filesync-after")
         try:
@@ -488,6 +530,9 @@ def _run(backend, plan, report, progress, backup_dir, backup_level, check_urls, 
         report["newCommands"] = None if commands_before is None or commands_after is None else sorted(
             commands_after - commands_before)
 
+    if is_remove(plan):
+        report.update({k: plan[k] for k in ("package", "usage", "data", "drops")})
+
     if is_jump(plan):
         core = next(c for c in plan["changes"] if c["package"] == resolver.CORE)
         report.update({"from": core["from"], "to": core["to"], "followUp": plan.get("followUp")})
@@ -499,9 +544,12 @@ def _run(backend, plan, report, progress, backup_dir, backup_level, check_urls, 
         problems.append("pages got worse: " + ", ".join(w["url"] for w in report["siteCheck"]["worse"]))
     if report["newLogErrors"]:
         problems.append(f"{len(report['newLogErrors'])} new kind(s) of error in the prod log")
+    kept = (report.get("dropData") or {}).get("kept")
+    if kept:
+        problems.append(f"the extension's data was kept. {kept.rstrip('.')}")
     report["status"] = "error" if report["lockCheck"] else (
-        "warning" if report["siteCheck"]["worse"] or report["newLogErrors"] else "ok")
-    done = f"{plan['package']} installed." if is_require(plan) else (
+        "warning" if report["siteCheck"]["worse"] or report["newLogErrors"] or kept else "ok")
+    done = f"{plan['package']} {'removed' if is_remove(plan) else 'installed'}." if is_require(plan) or is_remove(plan) else (
         f"Contao moved from {report['from']} to {report['to']}." if is_jump(plan) else "Update carried out.")
     report["message"] = done + (" Check: " + "; ".join(problems) + "." if problems else "")
     if is_jump(plan) and report["siteCheck"]["worse"]:

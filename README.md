@@ -121,6 +121,19 @@ plan. Cached schemas of the tables the extension changed are refreshed; for any 
 Any other Composer package goes through Composer itself; `health --json` names the exact command
 for the site under `composer.command`. Run it with `--dry-run` first.
 
+### Removing an extension
+
+`contao remove` takes one Contao extension out, planned first like an installation:
+
+```bash
+contao-ai-cli --session my-site contao remove terminal42/contao-changelanguage
+contao-ai-cli --session my-site contao remove terminal42/contao-changelanguage --plan <id> --backup-dir <dir> --yes
+```
+
+The plan says where the extension is still used, and is refused while it is; `--ignore-usage`
+plans the removal anyway. Its tables and columns stay in the database unless the plan was made
+with `--drop-data`. Insert tags and links in texts are not looked for.
+
 ### Jumping to a newer Contao branch
 
 `contao update --to` moves Contao to a newer branch, such as 5.3 to 5.7 or 5.7 to 6.0. It plans
@@ -169,7 +182,7 @@ so it cannot drift from what the CLI actually offers.
 | `bundle` | `install` `update` | Install or update the contao-ai bundles (core, backend) on the connected site |
 | `cache` | `clear` `pool-clear` `pool-list` `warmup` | Symfony cache |
 | `comment` | `delete` `list` `publish` | Comment moderation |
-| `contao` | `automator` `crawl` `cron` `cron-list` `filesync` `install` `maintenance` `migrate` `require` `resize-images` `setup` `symlinks` `update` | Contao's own maintenance commands; `update` plans an update of Contao and its packages, `require` the installation of a new extension |
+| `contao` | `automator` `crawl` `cron` `cron-list` `filesync` `install` `maintenance` `migrate` `remove` `require` `resize-images` `setup` `symlinks` `update` | Contao's own maintenance commands; `update` plans an update of Contao and its packages, `require` the installation of a new extension, `remove` its removal |
 | `content` | `copy` `create` `delete` `find` `list` `move` `read` `update` | Content elements; `find` by their text (core v1.10.0) |
 | `debug` | `dca` `match` `pages` `plugins` `router` `twig` | Debug utilities |
 | `event` | `calendar-create` `calendar-delete` `calendar-read` `calendar-update` `calendars` `create` `delete` `list` `read` `update` | Calendar events and their calendars |
