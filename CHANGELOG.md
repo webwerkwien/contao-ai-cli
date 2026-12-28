@@ -4,6 +4,26 @@ All notable changes to this project are documented here. The project adheres to 
 
 This file was reconstructed from the git history and the GitHub releases on 2026-08-24, so entries before that date describe what the tags contain rather than what was written at release time.
 
+## v1.24.0 - 2026-12-28
+
+Works with the same core versions as v1.23.0; nothing new needs contao-ai-core-bundle.
+
+### Added
+
+- **`contao require VENDOR/PACKAGE[:CONSTRAINT]` installs one new Contao extension**: planned
+  first, then exactly that plan with `--plan ID --yes`, with the backup, maintenance mode,
+  migration, page check and way back of `contao update`. The plan names the constraint for
+  `composer.json`, type, licence, source and age of the package, and everything that comes
+  along. Installed packages move only when it cannot be done otherwise, Contao itself never.
+  When no release fits the site, `reason` and `message` name the requirement in the way.
+- The answer of a run lists new and changed tables (`migrate.tables`) and new console commands
+  (`newCommands`), and refreshes the cached schemas of the changed tables (`schemaSynced`).
+
+### Changed
+
+- `bundle install` and `bundle update` with another package point to `contao require` and
+  `contao update --package` instead of Composer commands.
+
 ## v1.23.0 - 2026-12-22
 
 Works with the same core versions as v1.22.0; nothing new needs contao-ai-core-bundle.

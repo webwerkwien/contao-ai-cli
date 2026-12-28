@@ -26,22 +26,14 @@ def _resolve(name: str, action: str = "install") -> str:
     for short, package in bundles_mod.BUNDLES.items():
         if name == package:
             return short
-    # `update` says update, and recommends `composer update`, not `require`.
-    # The message named the wrong subcommand and the wrong Composer verb until
-    # v1.1.0.
-    verb = "update" if action == "update" else "require"
+    route = (f"contao-ai-cli contao update --package {name}" if action == "update"
+             else f"contao-ai-cli contao require {name}")
     raise click.UsageError(
         f"`bundle {action} {name}` -- this command manages the two contao-ai bundles only "
-        f"({', '.join(sorted(bundles_mod.BUNDLES))}), because it knows their version "
-        f"constraints and reads the installed version back afterwards. It knows none of "
-        f"that for another package.\n\n"
-        f"For any other extension, use the Contao Manager's Composer passthrough "
-        f"over the same SSH connection -- a dry run first:\n\n"
-        f"    php public/contao-manager.phar.php composer {verb} {name} --dry-run\n"
-        f"    php public/contao-manager.phar.php composer {verb} {name}\n\n"
-        f"`contao-ai-cli health --json` reports the exact command for the connected site "
-        f"under `composer.command`. Afterwards, if the extension adds DCA fields, refresh "
-        f"the cached schema: contao-ai-cli schema sync <table>."
+        f"({', '.join(sorted(bundles_mod.BUNDLES))}).\n\n"
+        f"For any other Contao extension:\n\n"
+        f"    {route}\n\n"
+        f"It plans first and changes nothing; `--plan <id> --yes` then carries out that plan."
     )
 
 

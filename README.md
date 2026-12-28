@@ -96,35 +96,30 @@ access and answer questions in the chat.
 Without a Contao Manager, `bundle install` refuses until the needed `allow-plugins` are in
 `composer.json`; ask the user before passing `--allow-plugins`.
 
-### Installing an extension this CLI does not manage
+### Installing an extension
 
-`bundle install` handles the two contao-ai bundles and nothing else, deliberately: it knows
-their version constraints and reads the installed version back afterwards, and it knows
-neither for a foreign package. **Installing packages is not this CLI's job** — that boundary
-is where the audit-trail rule below stops applying.
-
-The route is the Contao Manager's Composer passthrough over the same SSH connection. Ask the
-CLI for the exact command rather than guessing it:
+`contao require` installs one new Contao extension. It plans first and changes nothing:
 
 ```bash
-contao-ai-cli --session my-site health --json     # -> composer.command, composer.via
+contao-ai-cli --session my-site contao require terminal42/contao-changelanguage
 ```
 
-Then, from the Contao root, a dry run first:
+The plan names the release and the constraint for `composer.json`, licence, source and age of
+the package, and every package that comes along or moves. Then exactly that plan is carried
+out, with a backup, the maintenance mode, `contao:migrate` and a check of the pages before and
+after:
 
 ```bash
-php public/contao-manager.phar.php composer require terminal42/contao-changelanguage --dry-run
-php public/contao-manager.phar.php composer require terminal42/contao-changelanguage
+contao-ai-cli --session my-site contao require terminal42/contao-changelanguage --plan <id> --backup-dir <dir> --yes
 ```
 
-Two things afterwards:
+If no release fits the site, the answer says which requirement is in the way. Contao itself is
+never moved, and a Composer plugin the project has not decided on in `allow-plugins` stops the
+plan. Cached schemas of the tables the extension changed are refreshed; for any other table run
+`schema sync <table>`. The two contao-ai bundles are installed with `bundle install`.
 
-- **Without a Contao Manager** the command is plain `composer`, and the project's
-  `allow-plugins` has to permit Contao's plugins or Composer refuses. On a Managed Edition
-  the manager brings its own config and `composer.json` is left alone — which is the reason
-  to go through the passthrough rather than around it.
-- **If the extension adds DCA fields**, the cached schema is now stale:
-  `contao-ai-cli --session my-site schema sync tl_page`.
+Any other Composer package goes through Composer itself; `health --json` names the exact command
+for the site under `composer.command`. Run it with `--dry-run` first.
 
 ### Staying up to date
 
@@ -158,7 +153,7 @@ so it cannot drift from what the CLI actually offers.
 | `bundle` | `install` `update` | Install or update the contao-ai bundles (core, backend) on the connected site |
 | `cache` | `clear` `pool-clear` `pool-list` `warmup` | Symfony cache |
 | `comment` | `delete` `list` `publish` | Comment moderation |
-| `contao` | `automator` `crawl` `cron` `cron-list` `filesync` `install` `maintenance` `migrate` `resize-images` `setup` `symlinks` `update` | Contao's own maintenance commands; `update` plans an update of Contao and its packages |
+| `contao` | `automator` `crawl` `cron` `cron-list` `filesync` `install` `maintenance` `migrate` `require` `resize-images` `setup` `symlinks` `update` | Contao's own maintenance commands; `update` plans an update of Contao and its packages, `require` the installation of a new extension |
 | `content` | `copy` `create` `delete` `find` `list` `move` `read` `update` | Content elements; `find` by their text (core v1.10.0) |
 | `debug` | `dca` `match` `pages` `plugins` `router` `twig` | Debug utilities |
 | `event` | `calendar-create` `calendar-delete` `calendar-read` `calendar-update` `calendars` `create` `delete` `list` `read` `update` | Calendar events and their calendars |

@@ -208,55 +208,92 @@ update core` wrote `^<latest>` (turning `>=0.2 <1.0` into `^0.20.0`) and
 Success is reported only once the new version has been **read back** from the server —
 a Composer run finishing without error is not, on its own, taken as proof.
 
-### Installing an extension this CLI does not manage
+### Installing an extension: `contao require` (v1.24.0)
 
-`bundle install` takes `core` and `backend` and refuses anything else, with a message
-saying what to do instead. That is a boundary, not a gap: `install_bundle` knows our two
-packages' version constraints and reads the installed version back, and it knows neither
-for a foreign package.
-
-> 🎯 **Installing packages is outside this CLI — and that is the one place where "do not
-> go around this CLI" (see "None of it happens if you go around this CLI") does not
-> apply.** It is written down because the absence of a route used to read as "so it must
-> somehow go through here". It does not.
-
-Ask for the command rather than assuming one; a Managed Edition and a plain Composer
-install need different ones, and using the wrong one on a Managed Edition writes into
-`composer.json` behind the manager's back:
+One new Contao extension is planned first and installed second, exactly as planned, with the
+same backup, checks and way back as `contao update`. **Which extension, and whether at all,
+is the user's decision.** Do not add one on your own because it would make a task easier.
 
 ```bash
-contao-ai-cli --session my-site health --json
-# -> "composer": {"via": "contao-manager", "command": "/usr/bin/php8.3 public/contao-manager.phar.php composer"}
+contao-ai-cli contao require terminal42/contao-leads --json          # plan; changes nothing
+contao-ai-cli contao require terminal42/contao-leads:^3.2 --json     # with a constraint of your own
+contao-ai-cli contao require terminal42/contao-leads --plan <id> --backup-dir <dir> --json        # what --yes would do
+contao-ai-cli contao require terminal42/contao-leads --plan <id> --backup-dir <dir> --yes --json  # carry it out
 ```
 
-Then run that command over the same SSH connection, from the Contao root — **dry run
-first**, and ask the user before the real one: it changes what is installed on their site.
+**The order:**
+
+1. **Plan.** Composer picks the newest release that fits the site. First only new packages
+   may come in; if that cannot be resolved, installed packages may move as little as
+   possible (`requireFlags`). A plan that would move Contao itself, take a `contao/*` or
+   `symfony/*` package to another branch, or remove a package is refused.
+2. **Ask the user**, with `info` (description, licence, source, date of the release,
+   `abandoned`), `alongside` (the packages that come along), every entry of `changes` that
+   has a `from` (an installed package that moves), `branchChanges`, `notes` and
+   `pendingMigrations`: those already pending are carried out by the run as well.
+3. **Carry out** with the package name, `--plan <id>` and `--yes` after the user's yes. The
+   name has to match the plan.
+
+A plan covers one extension; for two, install one after the other. The backup is `extended`
+unless the call says otherwise; folder, pages and maintenance mode come from the settings of
+`contao update`. The run is the one described there, with
+`composer require <package>:<constraint> --no-install` as its resolving step: the new line
+must be the only change in `composer.json`, and `composer.lock` must hold exactly the
+planned versions, else both files are put back from the backup.
+
+**The plan's answer** has the fields of `contao update`, and:
+
+| Field | Meaning |
+|---|---|
+| `kind` | `require`; such a plan is not accepted by `contao update --plan`, nor the other way round |
+| `package`, `constraint` | what will be written to `composer.json` |
+| `info`, `alongside` | `{package, version, known, type, license, description, source, released, abandoned, managerPlugin}`; `known: false` when Packagist has no answer (a private package) |
+| `notes` | abandoned, not on Packagist, no Contao Manager plugin (Contao would not load the bundle on its own) |
+| `requireFlags` | set when installed packages have to move |
+
+**When there is no plan**, `reason` says why, and `composer` holds Composer's own text where
+it explains more:
+
+| `reason` | Meaning |
+|---|---|
+| `contao-version`, `php-version`, `php-extension`, `other-package` | the newest release does not fit this site; `release`, `needs` and `constraint` name it |
+| `not-found` | wrong name, or a repository missing in `composer.json` |
+| `already-installed` | also as a dependency of another package |
+| `not-an-extension` | type is neither `contao-bundle` nor `contao-module` |
+| `own-bundle` | the two contao-ai bundles: `bundle install` |
+| `unstable` | only a development or beta version fits; it has to be asked for by name (`vendor/package:dev-main`) |
+| `plugin-not-allowed` | a Composer plugin would come in that the project has not decided on. It runs code during every Composer call, so ask the user, then set `allow-plugins` as the message says and plan again |
+| `moves-too-much` | see step 1 |
+| `bad-name`, `no-lock`, `out-of-memory`, `unresolved`, `unreadable` | as `message` says |
+
+**The run's answer** has the fields of `contao update`, and:
+
+| Field | Meaning |
+|---|---|
+| `migrate.tables` | `{created, changed}`: the tables the extension brought or extended |
+| `newCommands` | console commands that are new on the site (`null`: could not be read); see `ext` |
+| `schemaSynced` | changed tables whose cached schema was refreshed. Only tables you had cached; for any other, run `schema sync <table>` before you write to it |
+| `nextSteps` | what is left to do |
+
+**Afterwards** the extension is installed, not set up: modules, elements and settings are
+still to be made. Going back with the code alone leaves its tables and columns in the
+database, where they do no harm. There is no command that removes an extension.
+
+**Any other Composer package** (a library, a Symfony bundle) is outside this CLI, and that is
+the one place where "None of it happens if you go around this CLI" does not apply. Take the
+command from `composer.command` in `health --json`: on a Managed Edition plain `composer`
+bypasses the Contao Manager's own configuration. From the Contao root, over the same SSH
+connection, dry run first, and ask the user before the real one:
 
 ```
-<composer.command> require terminal42/contao-changelanguage --dry-run
-<composer.command> require terminal42/contao-changelanguage
+<composer.command> require vendor/package --dry-run
+<composer.command> require vendor/package
 ```
 
-The dry run says *"./composer.json has been updated"* — and leaves nothing behind: in a dry
-run Composer does not write the file, whatever the message says. No need to check or
-restore it. If you copy
-`composer.json` aside anyway, remove the copy afterwards; the operator did not ask for files
-left on the server.
-
-Three things afterwards:
-
-- **`via: "composer"`** (no Contao Manager) means the project's own `allow-plugins` has to
-  permit Contao's plugins, or Composer refuses. The same consent question as
-  `bundle install --allow-plugins`, and it is the user's to answer.
-- **If the extension adds database columns**, run `contao migrate` (`--dry-run` first).
-  Composer installs the code; the columns exist only after the migration, and a write to
-  one of them fails until then. The dry run shows what is pending *now*. The real call runs
-  a second round of migrations after the schema update, so a migration that only becomes
-  due through the new columns runs without having been listed (seen with
-  `Version507\PrepareForOutputEncodingMigration`). Have a backup first, as always.
-- **If the extension adds DCA fields**, the cached schema is stale and `schema show` now
-  describes a table that no longer looks like that: `schema sync <table>`. An extension
-  that extends `tl_member` or `tl_page` is the normal case, not the exception.
+The dry run says *"./composer.json has been updated"* and still leaves the file as it was.
+With `via: "composer"` the project's `allow-plugins` has to permit Contao's plugins.
+Afterwards `contao migrate` (`--dry-run` first) and `schema sync <table>` where the package
+brought columns.
 
 **Reading an extension's own tables.** `record list` and `record schema` take any table
 with a DCA, also one without `tl_` (core-bundle v1.9.2; up to v1.9.1 such a name was an
@@ -452,7 +489,7 @@ server at all and current, independent of whether this session has a token for i
 
 How Composer is reached on *this* site, and the exact command to reach it with. It is not
 an update line; it exists so nothing has to be guessed when a package has to be installed.
-See "Installing an extension this CLI does not manage" below.
+See "Installing an extension: `contao require`".
 
 | key | meaning |
 |---|---|
@@ -1977,10 +2014,10 @@ Keep the result as a list; every later step works through it.
 **3. Then in this order:**
 
 1. `backup create`
-2. Install changelanguage if the operator wants a language switcher (see "Installing an
-   extension this CLI does not manage"), then `contao migrate` — the package adds columns,
-   and without them `language link` fails — and `schema sync <table>` for each table it
-   extends (`tl_page`, `tl_article`, the news, calendar and FAQ tables, `tl_module`; one
+2. Install changelanguage if the operator wants a language switcher
+   (`contao require terminal42/contao-changelanguage`; it migrates too — the package adds
+   columns, and without them `language link` fails), then `schema sync <table>` for each table
+   it extends that is not in `schemaSynced` (`tl_page`, `tl_article`, the news, calendar and FAQ tables, `tl_module`; one
    table per call)
 3. Clone the page tree (see "Page URLs, second languages, cloning"). Build the mapping
    old → new from tree position and `sorting`: pages, then articles per page, then elements

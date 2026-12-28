@@ -1,5 +1,6 @@
 """
-Installing an extension this CLI does not manage — issues #57 and #58.
+Installing an extension that is not one of our two bundles — issues #57 and #58. Since
+v1.24.0 the way is `contao require`; Composer by hand is left for other packages.
 
 Nothing the project shipped told a caller how. The Contao Manager passthrough was
 described only as the internals of `bundle install core|backend`, `bundle install
@@ -34,10 +35,12 @@ class TestTheRefusalIsASignpost:
 
     def test_the_refusal_says_what_to_do_instead(self):
         out = self._run("terminal42/contao-changelanguage").output
-        assert "contao-manager.phar.php composer require" in out
-        assert "--dry-run" in out
-        assert "health --json" in out
-        assert "schema sync" in out
+        assert "contao require terminal42/contao-changelanguage" in out
+        assert "--plan <id> --yes" in out
+
+    def test_an_update_points_to_the_update(self):
+        out = CliRunner().invoke(cli_bundle.bundle, ["update", "acme/gallery"], obj={}).output
+        assert "contao update --package acme/gallery" in out
 
     def test_the_refusal_repeats_the_package_the_caller_asked_for(self):
         """A generic message leaves the caller to work out what it refused."""
@@ -152,16 +155,16 @@ class TestTheGuideSaysWhereTheBoundaryRuns:
 
     def test_guide_has_the_section(self):
         text = (REPO / "GUIDE.md").read_text(encoding="utf-8")
-        assert "### Installing an extension this CLI does not manage" in text
+        assert "### Installing an extension: `contao require`" in text
 
     def test_readme_has_the_section(self):
         text = (REPO / "README.md").read_text(encoding="utf-8")
-        assert "### Installing an extension this CLI does not manage" in text
+        assert "### Installing an extension\n" in text
 
     @pytest.mark.parametrize("doc", ["GUIDE.md", "README.md"])
     def test_the_section_names_the_dry_run_and_the_stale_schema(self, doc):
         text = (REPO / doc).read_text(encoding="utf-8")
-        section = text.split("Installing an extension this CLI does not manage", 1)[1]
+        section = text.split("### Installing an extension", 1)[1]
         section = re.split(r"\n### ", section, maxsplit=1)[0]
         assert "--dry-run" in section
         assert "schema sync" in section
@@ -170,7 +173,7 @@ class TestTheGuideSaysWhereTheBoundaryRuns:
     def test_guide_states_that_this_is_outside_the_cli(self):
         """Without this sentence the "do not go around this CLI" rule reads as covering it."""
         text = (REPO / "GUIDE.md").read_text(encoding="utf-8")
-        section = text.split("Installing an extension this CLI does not manage", 1)[1]
+        section = text.split("### Installing an extension", 1)[1]
         section = re.split(r"\n### ", section, maxsplit=1)[0]
         assert "outside this CLI" in section
         assert "None of it happens if you go around this CLI" in section
