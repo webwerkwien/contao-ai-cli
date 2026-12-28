@@ -333,8 +333,10 @@ contao-ai-cli contao remove terminal42/contao-leads --plan <id> --backup-dir <di
    its own that are removed afterwards. The difference is what belongs to the extension.
 2. **`reason: in-use`?** Show the user every entry of `usage`. An element or module whose
    extension is gone shows nothing at all, without an error on the page, and a page of its type
-   is no longer found. Change them first and plan again, or plan with `--ignore-usage` once the
-   user has agreed to leave them behind.
+   is no longer found. The back end still opens such a record, with "Unknown option" as its type
+   and only name and type to edit; saving keeps the rest. Layouts, articles and the page tree
+   show it like any other, so the plan is the place to find them. Change them first and plan
+   again, or plan with `--ignore-usage` once the user has agreed to leave them behind.
 3. **Ask about what cannot be found:** insert tags and links in texts. `code` and `templates`
    are hits of a text search: look at the files before you call them a problem.
 4. **Data.** `data` names every table with its rows and every column with the number of filled

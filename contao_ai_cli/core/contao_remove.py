@@ -25,6 +25,8 @@ FLAGS = ("--no-update-with-dependencies",)
 KEPT = {resolver.CORE: "Contao itself", "contao/manager-bundle": "Contao itself", resolver.CONFLICTS: "part of Contao",
         CORE_BUNDLE: "what this CLI works through"}
 DROP_TIMEOUT = 600
+# What Contao logs for an element, module or form field whose type is gone. The page answers 200 all the same.
+SHOWS_NOTHING = r'(Module|Content element|Form) class "[^"]*"( \([^)]*\))? does not exist'
 BLIND_SPOTS = ("Insert tags and links in texts, and use from other extensions' tables, are not looked for; ask the user "
                "whether there are any.")
 

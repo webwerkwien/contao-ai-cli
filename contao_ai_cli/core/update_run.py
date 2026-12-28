@@ -520,7 +520,8 @@ def _run(backend, plan, report, progress, backup_dir, backup_level, check_urls, 
     report["siteCheck"] = site_check.compare(pages_before, pages_after) if check_urls else {
         "worse": [], "notChecked": [], "changed": [], "message": "No pages to check were given."}
     report["siteCheck"]["pages"] = pages_after
-    report["newLogErrors"] = site_check.new_errors(log_before, site_check.log_state(backend))
+    report["newLogErrors"] = site_check.new_errors(
+        log_before, site_check.log_state(backend), contao_remove.SHOWS_NOTHING if is_remove(plan) else None)
     report["pendingMigrations"] = after["pendingMigrations"]
     report["wayBack"] = back
 

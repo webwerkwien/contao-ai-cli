@@ -175,11 +175,14 @@ def log_state(backend) -> dict | None:
     return data if isinstance(data, dict) and "files" in data else None
 
 
-def new_errors(before: dict | None, after: dict | None) -> list[str] | None:
-    """Error lines written since `before` whose kind was not in the log before. None: unknown."""
+def new_errors(before: dict | None, after: dict | None, always: str | None = None) -> list[str] | None:
+    """Error lines written since `before` whose kind was not in the log before. None: unknown.
+
+    `always`: a pattern of lines that count even when the log had their kind before.
+    """
     if before is None or after is None:
         return None
-    known = {signature(e["text"]) for e in before.get("errors") or []}
+    known = {signature(e["text"]) for e in before.get("errors") or [] if not (always and re.search(always, e["text"]))}
     seen_lines = before.get("files") or {}
     out = []
     for e in after.get("errors") or []:

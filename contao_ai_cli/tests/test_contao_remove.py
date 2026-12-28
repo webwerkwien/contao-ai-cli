@@ -178,6 +178,24 @@ def test_the_run_in_order_keeps_the_data(monkeypatch):
     assert "code" in r["wayBack"] and "backup restore" not in json.dumps(r["wayBack"]) and "dropData" not in r
 
 
+GONE = 'contao.error.ERROR: Module class "" (module "gallery_list") does not exist []'
+OTHER = "request.ERROR: Something else"
+
+
+@pytest.mark.parametrize("written, reported", [
+    (GONE, True), ('contao.error.ERROR: Form class "" does not exist []', True),
+    ('contao.error.ERROR: Content element class "" (content element "x") does not exist []', True),
+    ('request.CRITICAL: Attempted to load class "App\\Foo" does not exist', False), (OTHER, False)])
+def test_what_shows_nothing_now_is_reported_although_the_log_knew_the_message(monkeypatch, written, reported):
+    site = RemoveSite(monkeypatch)
+    old = {"file": "prod.log", "line": 1, "text": f"[2026-01-01] {written}"}
+    logs = [{"files": {"prod.log": 1}, "errors": [old]},
+            {"files": {"prod.log": 3}, "errors": [old, *({**old, "line": n} for n in (2, 3))]}]
+    monkeypatch.setattr(update_run.site_check, "log_state", lambda b: logs.pop(0))
+    r = run(site)
+    assert len(r["newLogErrors"]) == reported and r["status"] == ("warning" if reported else "ok")
+
+
 def test_the_data_goes_after_the_migration(monkeypatch):
     site = RemoveSite(monkeypatch)
     r = run(site, remove_plan(dropData=True))
