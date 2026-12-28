@@ -527,8 +527,8 @@ new branch; the one of `contao/manager-bundle` always becomes `X.Y.*`.
 `no-lock`, `unreadable`.
 
 **`blocked`: extensions exclude the new Contao.** Each entry of `blocked` has `package`,
-`installed`, `constraint`, `fits` (its newest release that allows the target, or `null`),
-`direct` (required by the project itself) and `requiredBy`. Nothing is raised on its own: ask
+`installed`, `constraint`, `on` (the Contao package it is bound to), `fits` (its newest
+release that allows the target, or `null`), `direct` (required by the project itself) and `requiredBy`. Nothing is raised on its own: ask
 the user, then name the extension with `--with`. A new major version of an extension can
 change a lot, so read its changelog. Without a fitting release the jump has to wait, or the
 user gives the extension up.

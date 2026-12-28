@@ -37,14 +37,14 @@ PLANS_DIR = os.path.join(DEFAULT_SESSION_DIR, "plans")
 PLAN_FORMAT = 1
 
 # One SSH round trip for the whole situation. The lock file is condensed on the server
-# (it is 600-700 KB): per package name, version, self.version bonds, dist type, and
+# (it is 600-700 KB): per package name, version, its bonds by self.version and to contao/*, dist type, and
 # whether Packagist serves it.
 _LOCK_PHP = (
     '$f="composer.lock"; if(!is_file($f)){echo "{}"; exit;}'
     ' $l=json_decode(file_get_contents($f),true); if(!is_array($l)){echo "{}"; exit;}'
     ' $o=["hash"=>hash_file("sha256",$f),"packages"=>[]];'
     ' foreach(array_merge($l["packages"]??[],$l["packages-dev"]??[]) as $p){'
-    ' $sv=[]; foreach(($p["require"]??[]) as $n=>$c){ if($c==="self.version") $sv[$n]=$c; }'
+    ' $sv=[]; foreach(($p["require"]??[]) as $n=>$c){ if($c==="self.version"||str_starts_with($n,"contao/")) $sv[$n]=$c; }'
     ' $o["packages"][]=["name"=>$p["name"],"version"=>$p["version"],"require"=>(object)$sv,'
     '"type"=>$p["type"]??null,"dist"=>$p["dist"]["type"]??null,"packagist"=>str_contains($p["notification-url"]??"","packagist.org")]; }'
     ' echo json_encode($o);'

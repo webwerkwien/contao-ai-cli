@@ -209,6 +209,27 @@ def test_blocking_extensions_are_named_with_the_release_that_fits():
     assert "acme/gallery" in p["message"]
 
 
+def test_an_extension_bound_to_another_contao_package_is_named_too():
+    site = lock("5.7.20", **{"acme/demo": "5.7.4", "acme/reader": "1.0.0"})
+    needs = {"acme/demo": {"contao/manager-bundle": "5.7.*", "contao/news-bundle": "5.7.*"},
+             "acme/reader": {"contao/news-bundle": "^5.3 || ^6.0"}}
+    for p in site["packages"]:
+        p["require"] = needs.get(p["name"], p["require"])
+
+    def releases(package, *_):
+        if package == "acme/demo":
+            return [{"version": "6.1.0", "require": {"contao/manager-bundle": "6.1.*"}},
+                    {"version": "6.0.3", "require": {"contao/manager-bundle": "6.0.*", "contao/news-bundle": "6.0.*"}}]
+        return metadata(package)
+
+    p = plan6(server=Server(PROBLEM, why=""), lock=site, meta=releases,
+              facts={"require": {**FACTS57["require"], "acme/demo": "^5.7"}})
+    assert p["reason"] == "blocked" and [b["package"] for b in p["blocked"]] == ["acme/demo"]
+    demo = p["blocked"][0]
+    assert demo["fits"] == "6.0.3" and "--with acme/demo:^6.0" in demo["message"]
+    assert "contao/manager-bundle 5.7.*" in demo["message"], "names the package it is bound to"
+
+
 def test_a_fitting_release_within_the_present_constraint_needs_none_in_the_call():
     p = plan6(PROBLEM, facts={"require": {**FACTS57["require"], "acme/gallery": ">=2.3"}})
     message = next(b for b in p["blocked"] if b["package"] == "acme/gallery")["message"]
@@ -281,3 +302,12 @@ def test_unreadable_facts_stop_the_plan():
     backend = MagicMock(php_path="php")
     backend.run_raw.return_value = {"returncode": 255, "stdout": "", "stderr": ""}
     assert cj.read_facts(backend) is None
+
+
+@pytest.mark.skipif(not shutil.which("php"), reason="needs PHP")
+def test_the_lock_read_on_the_server_keeps_the_bonds_to_contao(tmp_path):
+    (tmp_path / "composer.lock").write_text(json.dumps({"packages": [
+        {"name": "acme/demo", "version": "1.0", "require": {"contao/manager-bundle": "5.7.*", "php": "^8.3"}}]}), "utf-8")
+    (tmp_path / "lock.php").write_text("<?php " + contao_update._LOCK_PHP, "utf-8")
+    out = subprocess.run(["php", "lock.php"], cwd=tmp_path, capture_output=True, text=True).stdout
+    assert json.loads(out)["packages"][0]["require"] == {"contao/manager-bundle": "5.7.*"}

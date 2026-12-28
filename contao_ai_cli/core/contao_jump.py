@@ -135,7 +135,7 @@ def _parse_with(specs, roots: dict, lock) -> tuple[dict, str | None]:
     return extra, None
 
 
-def _with_release(blocker: dict, target: str, roots: dict, needs: dict, metadata) -> dict:
+def _with_release(blocker: dict, target: str, roots: dict, needs: dict, metadata, moving) -> dict:
     """The blocker with its newest release that allows the target, and what to do about it."""
     name = blocker["package"]
     releases = metadata(name)
@@ -143,15 +143,16 @@ def _with_release(blocker: dict, target: str, roots: dict, needs: dict, metadata
     for r in releases or []:
         if not is_plain_release(r.get("version")) or resolver.CORE in (r.get("conflict") or {}):
             continue
-        needed = (r.get("require") or {}).get(resolver.CORE)
-        verdict = True if needed is None else resolver.allows(needed, target)
+        verdicts = {resolver.allows(c, target) for p, c in (r.get("require") or {}).items()
+                    if p in moving and p != resolver.CONFLICTS}
+        verdict = False if False in verdicts else None if None in verdicts else True
         if verdict:
             fits = str(r["version"]).lstrip("v")
             break
         unread = unread or verdict is None
     branch = resolver.branch_of(target)
     verb = "conflicts with" if blocker["relation"] == "conflicts" else "requires"
-    message = f"{name} {blocker['installed']} {verb} {resolver.CORE} {blocker['constraint']}. "
+    message = f"{name} {blocker['installed']} {verb} {blocker['on']} {blocker['constraint']}. "
     if releases is None:
         message += f"Packagist has no answer for it, so whether a release fits Contao {branch} is unknown."
     elif fits is None and unread:
@@ -237,8 +238,9 @@ def build_plan(backend, to: str, with_=(), ignore_html5: bool = False, situation
         return refuse("out-of-memory", "Composer ran out of memory on the server while resolving. Raise PHP's memory_limit for "
                                        "the CLI.")
     if answer["returncode"] != 0 or resolver.unresolved(text):
-        why = _why_not(backend, composer, resolver.CORE, target)
-        blocked = [_with_release(b, target, roots, facts["needs"], metadata) for b in resolver.core_blockers(why, lock)]
+        why, moving = _why_not(backend, composer, resolver.CORE, target), resolver.contao_packages(lock)
+        blocked = [_with_release(b, target, roots, facts["needs"], metadata, moving)
+                   for b in resolver.core_blockers(why, lock, target)]
         for b in blocked:
             b["named"] = b["package"] in extra
         start = text.find("Problem")

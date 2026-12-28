@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The project adheres to 
 
 This file was reconstructed from the git history and the GitHub releases on 2026-08-24, so entries before that date describe what the tags contain rather than what was written at release time.
 
+## Unreleased
+
+### Fixed
+
+- `contao update --to` names an extension that excludes the new branch only through another
+  Contao package, such as `contao/manager-bundle` (`blocked`), instead of answering
+  `unresolved`. Each entry of `blocked` has `on`: the package it is bound to.
+
 ## v1.26.1 - 2026-12-28
 
 ### Fixed

@@ -435,9 +435,11 @@ def raised_constraint(constraint, version) -> str:
     return f"~{branch}.0" if re.fullmatch(r"~v?\d+\.\d+\.\d+", constraint or "") else f"^{branch}"
 
 
-def core_blockers(text: str, lock: dict) -> list[dict]:
-    """Installed packages that `composer why-not contao/core-bundle X` says exclude that version.
+def core_blockers(text: str, lock: dict, target: str) -> list[dict]:
+    """Installed packages that exclude Contao `target`: [{"package", "installed", "constraint", "relation", "on"}].
 
+    `composer why-not contao/core-bundle X` names those bound to the core, conflicts included. One that is bound
+    only to another Contao package, such as contao/manager-bundle, is read from composer.lock.
     Contao's own packages move along, and the project's own constraints are rewritten by the plan.
     """
     versions, moving = locked_versions(lock), set(contao_packages(lock))
@@ -446,5 +448,13 @@ def core_blockers(text: str, lock: dict) -> list[dict]:
         m = _WHY_CORE.match(" ".join(line.split()))
         if m and m.group(1) in versions and m.group(1) not in moving:
             out[m.group(1)] = {"package": m.group(1), "installed": versions[m.group(1)], "constraint": m.group(4),
-                               "relation": m.group(3)}
+                               "relation": m.group(3), "on": CORE}
+    for p in lock.get("packages") or []:
+        if p["name"] in out or p["name"] in moving:
+            continue
+        for name, constraint in (p.get("require") or {}).items():
+            if name in moving and name != CONFLICTS and allows(constraint, target) is False:
+                out[p["name"]] = {"package": p["name"], "installed": versions[p["name"]], "constraint": constraint,
+                                  "relation": "requires", "on": name}
+                break
     return list(out.values())
