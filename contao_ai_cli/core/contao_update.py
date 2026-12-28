@@ -46,7 +46,7 @@ _LOCK_PHP = (
     ' foreach(array_merge($l["packages"]??[],$l["packages-dev"]??[]) as $p){'
     ' $sv=[]; foreach(($p["require"]??[]) as $n=>$c){ if($c==="self.version") $sv[$n]=$c; }'
     ' $o["packages"][]=["name"=>$p["name"],"version"=>$p["version"],"require"=>(object)$sv,'
-    '"dist"=>$p["dist"]["type"]??null,"packagist"=>str_contains($p["notification-url"]??"","packagist.org")]; }'
+    '"type"=>$p["type"]??null,"dist"=>$p["dist"]["type"]??null,"packagist"=>str_contains($p["notification-url"]??"","packagist.org")]; }'
     ' echo json_encode($o);'
 )
 
