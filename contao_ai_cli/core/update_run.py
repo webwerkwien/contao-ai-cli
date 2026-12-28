@@ -1,4 +1,5 @@
-"""Carrying out a `contao update` plan (v1.22.0) -- exactly that plan, or nothing.
+"""Carrying out a `contao update` or `contao require` plan (v1.22.0, v1.24.0) -- exactly that
+plan, or nothing. The two differ in how Composer is asked (steps 2 and 4); the rest is shared.
 
 Order:
   1. lock on the server (`mkdir`, atomic), so a second run cannot start beside one
@@ -7,7 +8,9 @@ Order:
      nothing has changed, a new plan is needed
   3. backup folder checked, pages and prod log read, backup made and read back
   4. `composer update <list> --no-install`: only composer.lock is written. It must hold
-     exactly the planned versions, else composer.lock is put back from the backup
+     exactly the planned versions, else composer.lock is put back from the backup.
+     For an extension `composer require <package>:<constraint> --no-install`: that line must
+     also be the only change in composer.json, and no Composer plugin may come in unasked
   5. maintenance mode on (unless deselected or already on), `composer install`,
      `contao:migrate` (never DROP), cache, maintenance mode off
   6. composer.lock against the plan, `composer audit`, pages, new errors in the prod log
@@ -26,8 +29,10 @@ import re
 import secrets
 import shlex
 
-from contao_ai_cli.core import contao_update, resolver, site_check, update_backup
+from contao_ai_cli.cli.helpers import CORE_BUNDLE
+from contao_ai_cli.core import contao_require, contao_update, resolver, site_check, update_backup
 from contao_ai_cli.core.bundles import run_migrations
+from contao_ai_cli.core.ext import run_json_or_raw
 from contao_ai_cli.utils.contao_backend import ContaoBackendError
 
 LOCK_DIR = "var/contao-ai-update.lock"
@@ -113,6 +118,47 @@ def lock_matches_plan(lock: dict | None, plan: dict) -> list[str]:
     return problems
 
 
+def is_require(plan: dict) -> bool:
+    """Plans from before v1.24.0 carry no kind; they are updates."""
+    return plan.get("kind") == contao_require.KIND
+
+
+def _dry_run(backend, composer: str, plan: dict) -> str:
+    if is_require(plan):
+        return contao_require.dry_run(backend, composer, plan["list"][0], plan.get("requireFlags"))["stdout"]
+    return contao_update._dry_run(backend, composer, plan["list"], plan.get("withDependencies", False))
+
+
+def _resolve_command(composer: str, plan: dict) -> str:
+    """Writes composer.lock (and composer.json for an extension), installs nothing."""
+    if is_require(plan):
+        return contao_require.require_command(composer, plan["list"][0], plan.get("requireFlags"), "--no-install")
+    items = " ".join(shlex.quote(i) for i in plan["list"])
+    flags = " --with-dependencies" if plan.get("withDependencies") else ""
+    return f"{composer} update {items}{flags} --no-install --no-interaction --no-ansi 2>&1"
+
+
+def _differences(backend, composer: str, plan: dict, backup: dict) -> list[str]:
+    lock = locked_now(backend)
+    found = lock_matches_plan(lock, plan)
+    if is_require(plan):
+        found += contao_require.json_differences(backend, backup["dir"], plan)
+        found += contao_require.lock_problems(backend, composer, lock, plan["lockedBefore"])
+    return found
+
+
+def console_commands(backend, lock: dict | None) -> set | None:
+    """The console commands of the site, as the core bundle reports them; None when it cannot say.
+    Not asked without the bundle: an unknown command would leave an error in the prod log."""
+    if CORE_BUNDLE not in resolver.locked_versions(lock or {}):
+        return None
+    try:
+        answer = run_json_or_raw(backend, "contao:ai:commands")
+        return {c["name"] for c in answer["commands"] if c.get("name")}
+    except (ContaoBackendError, KeyError, TypeError):
+        return None
+
+
 # --- the run ---------------------------------------------------------------------------------
 
 
@@ -120,12 +166,15 @@ def _cli(session: str | None) -> str:
     return "contao-ai-cli" + (f" --session {shlex.quote(session)}" if session else "")
 
 
-def way_back(session: str | None, backup: dict | None, composer: str) -> dict:
+def way_back(session: str | None, backup: dict | None, composer: str, plan: dict | None = None) -> dict:
     """The exact commands to go back -- code and database apart."""
     if not backup or not backup.get("dir"):
         return {"message": "No backup was made, so there is no way back from one."}
     d = shlex.quote(backup["dir"])
+    note = {"note": "Going back with the code alone leaves the extension's tables and columns in the database; "
+                    "they do no harm there."} if is_require(plan or {}) else {}
     return {
+        **note,
         "code": [f"cp {d}/composer.json {d}/composer.lock .", f"{composer} install --no-interaction"],
         "database": [f"cp {d}/{shlex.quote(backup['database'])} var/backups/   # if Contao has pruned it",
                      f"{_cli(session)} backup restore {backup['database']}"],
@@ -140,7 +189,8 @@ def preview(plan: dict, options: dict) -> dict:
     steps = ["lock on the server", "dry run again, stop if anything differs from the plan",
              f"backup ({options['backupLevel']}) to {options['backupDir']}",
              "pages and prod log read",
-             "composer update --no-install, composer.lock checked against the plan"]
+             "composer require --no-install, composer.json and composer.lock checked against the plan"
+             if is_require(plan) else "composer update --no-install, composer.lock checked against the plan"]
     steps += ["maintenance mode on"] if options["maintenance"] else []
     steps += ["composer install", "contao:migrate (no DROP)", "cache clear"]
     steps += ["maintenance mode off (only if it was off before)"] if options["maintenance"] else []
@@ -150,9 +200,13 @@ def preview(plan: dict, options: dict) -> dict:
             "message": "Nothing was changed. Run again with --yes to carry out exactly this plan."}
 
 
-def check_plan(plan: dict | None, session: str) -> str | None:
+def check_plan(plan: dict | None, session: str, kind: str = "update") -> str | None:
     if plan is None:
-        return "No such plan. Make one with `contao update --scope ...` first."
+        return "No such plan. Make one with " + ("`contao require <package>`" if kind == contao_require.KIND
+                                                 else "`contao update --scope ...`") + " first."
+    if is_require(plan) != (kind == contao_require.KIND):
+        right = f"contao require {plan.get('package')}" if is_require(plan) else "contao update"
+        return f"This plan belongs to `{right} --plan {plan.get('id')}`."
     if plan.get("session") != session:
         return f"This plan was made for session {plan.get('session')!r}, not {session!r}."
     if not plan.get("executable"):
@@ -223,7 +277,7 @@ def _run(backend, plan, report, progress, backup_dir, backup_level, check_urls, 
     if situation["lockHash"] != plan["lockHash"]:
         return {**report, "stage": "recheck", "message": "composer.lock has changed since the plan was made. "
                                                          "Nothing was changed; make a new plan."}
-    dry = contao_update._dry_run(backend, composer, plan["list"], plan.get("withDependencies", False))
+    dry = _dry_run(backend, composer, plan)
     if resolver.planned_changes(dry) != plan["changes"]:
         return {**report, "stage": "recheck", "now": resolver.planned_changes(dry),
                 "message": "Composer would now do something other than the plan (a new release, or a changed "
@@ -238,6 +292,7 @@ def _run(backend, plan, report, progress, backup_dir, backup_level, check_urls, 
                                                         + " ".join(location["problems"])}
     pages_before = site_check.snapshot(check_urls, backend) if check_urls else []
     log_before = site_check.log_state(backend)
+    commands_before = console_commands(backend, situation["lock"]) if is_require(plan) else None
     was_on = maintenance_enabled(backend)
     report["maintenance"]["before"] = was_on
     if maintenance and was_on is None:
@@ -248,15 +303,12 @@ def _run(backend, plan, report, progress, backup_dir, backup_level, check_urls, 
     report["backup"] = backup
     if backup["status"] != "ok":
         return {**report, "stage": "backup", "message": f"Backup failed, nothing was changed: {backup.get('message')}"}
-    back = way_back(session, backup, composer)
+    back = way_back(session, backup, composer, plan)
 
     # 4. only composer.lock is written
     step("resolve")
-    items = " ".join(shlex.quote(i) for i in plan["list"])
-    flags = " --with-dependencies" if plan.get("withDependencies") else ""
-    resolved = backend.run_raw(f"{composer} update {items}{flags} --no-install --no-interaction --no-ansi 2>&1",
-                               timeout=NO_INSTALL_TIMEOUT, check=False)
-    differences = lock_matches_plan(locked_now(backend), plan) if resolved["returncode"] == 0 else []
+    resolved = backend.run_raw(_resolve_command(composer, plan), timeout=NO_INSTALL_TIMEOUT, check=False)
+    differences = _differences(backend, composer, plan, backup) if resolved["returncode"] == 0 else []
     if resolved["returncode"] != 0 or differences:
         d = shlex.quote(backup["dir"])
         backend.run_raw(f"cp {d}/composer.lock composer.lock && cp {d}/composer.json composer.json", check=False)
@@ -264,7 +316,8 @@ def _run(backend, plan, report, progress, backup_dir, backup_level, check_urls, 
         ok = restored is not None and resolver.locked_versions(restored) == plan["lockedBefore"]
         return {**report, "stage": "resolve", "wayBack": back, "differences": differences, "lockKept": not ok,
                 "composer": resolved["stdout"][-3000:],
-                "message": ("Composer did not resolve to the plan; " if differences else "composer update failed; ")
+                "message": ("Composer did not resolve to the plan; " if differences else
+                            f"composer {'require' if is_require(plan) else 'update'} failed; ")
                            + ("composer.lock was put back from the backup. vendor/ and the database were not "
                               "touched." if ok else "putting composer.lock back did not succeed: composer.json and "
                               "composer.lock may not match the installed vendor/. The lock stays until the code is "
@@ -295,7 +348,7 @@ def _run(backend, plan, report, progress, backup_dir, backup_level, check_urls, 
     if installed["returncode"] != 0:
         return failed("install", "composer install failed.", composer=installed["stdout"][-3000:])
     step("migrate")
-    migrate = run_migrations(backend)
+    migrate = run_migrations(backend, tables=True) if is_require(plan) else run_migrations(backend)
     report["migrate"] = migrate
     if "error" in migrate:
         return failed("migrate", f"contao:migrate failed: {migrate['error']}.")
@@ -329,6 +382,13 @@ def _run(backend, plan, report, progress, backup_dir, backup_level, check_urls, 
     report["pendingMigrations"] = after["pendingMigrations"]
     report["wayBack"] = back
 
+    if is_require(plan):
+        commands_after = console_commands(backend, after["lock"])
+        report["package"] = plan["package"]
+        report["constraint"] = plan["constraint"]
+        report["newCommands"] = None if commands_before is None or commands_after is None else sorted(
+            commands_after - commands_before)
+
     problems = []
     if report["lockCheck"]:
         problems.append("composer.lock does not match the plan: " + "; ".join(report["lockCheck"]))
@@ -338,5 +398,6 @@ def _run(backend, plan, report, progress, backup_dir, backup_level, check_urls, 
         problems.append(f"{len(report['newLogErrors'])} new kind(s) of error in the prod log")
     report["status"] = "error" if report["lockCheck"] else (
         "warning" if report["siteCheck"]["worse"] or report["newLogErrors"] else "ok")
-    report["message"] = "Update carried out." + (" Check: " + "; ".join(problems) + "." if problems else "")
+    done = f"{plan['package']} installed." if is_require(plan) else "Update carried out."
+    report["message"] = done + (" Check: " + "; ".join(problems) + "." if problems else "")
     return report

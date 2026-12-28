@@ -173,7 +173,20 @@ def dependency_changes(before: dict | None, after: dict | None, package: str) ->
 MIGRATE_TIMEOUT = 600
 
 
-def run_migrations(backend) -> dict:
+_TABLE_STATEMENT = re.compile(r"^\s*(CREATE|ALTER) TABLE `?(\w+)`?", re.I)
+
+
+def _touched_tables(events) -> dict:
+    """{"created": [...], "changed": [...]} from the schema statements that went through."""
+    found = {"CREATE": set(), "ALTER": set()}
+    for e in events:
+        m = _TABLE_STATEMENT.match(str(e.get("command") or ""))
+        if m and e.get("type") == "schema-result" and e.get("isSuccessful"):
+            found[m.group(1).upper()].add(m.group(2))
+    return {"created": sorted(found["CREATE"]), "changed": sorted(found["ALTER"] - found["CREATE"])}
+
+
+def run_migrations(backend, tables: bool = False) -> dict:
     """`contao:migrate` after Composer (v1.7.0), and what it did.
 
     Until then `bundle install backend` answered ok while the bundle's columns in tl_user
@@ -189,6 +202,8 @@ def run_migrations(backend) -> dict:
     Contao run the migrations again. A failed schema statement is retried; one that
     still fails ends the run with exit 1 and no error event -- its own `schema-result`
     carries the reason.
+
+    `tables=True` adds the tables the schema update created or changed.
     """
     command = f"{shlex.quote(backend.php_path)} bin/console contao:migrate --no-interaction --format=ndjson"
     try:
@@ -210,6 +225,8 @@ def run_migrations(backend) -> dict:
         "schemaChanges": sum(1 for e in events if e.get("type") == "schema-result" and e.get("isSuccessful")),
         "backup": next((e.get("name") for e in events if e.get("type") == "backup-result"), None),
     }
+    if tables:
+        report["tables"] = _touched_tables(events)
     warnings = [str(e["message"]) for e in events if e.get("type") == "warning" and e.get("message")]
     if warnings:
         report["warnings"] = warnings

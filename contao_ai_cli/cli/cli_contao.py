@@ -5,8 +5,10 @@ from pathlib import Path
 
 import click
 
-from contao_ai_cli.core import (contao_ops, contao_update, manager as manager_mod, session as session_mod,
+from contao_ai_cli.core import (contao_ops, contao_require, contao_update, dca_schema, manager as manager_mod, session as session_mod,
                                 site_check, update_backup, update_run)
+from contao_ai_cli.core.status import cli_prefix
+from contao_ai_cli.utils.contao_backend import ContaoBackendError
 from .cli_health import _session_name as _session_arg
 from .helpers import _get_backend, _output
 
@@ -135,7 +137,9 @@ def _plan_text(plan: dict) -> str:
         lines.append(f"contao: {contao.get('installed')} (newest patch {contao.get('latestPatch') or 'unknown'})")
         return "\n".join(lines)
     lines = [f"Plan {plan['id']} via {plan['via']}" + (", with dependencies" if plan.get("withDependencies") else "")]
-    if plan["list"]:  # a bare "composer update" would read as: update everything
+    if update_run.is_require(plan):
+        lines += _extension_text(plan)
+    elif plan["list"]:  # a bare "composer update" would read as: update everything
         lines.append("composer update " + " ".join(plan["list"]))
     for c in plan["changes"]:
         lines.append(f"  {c['action']:<9} {c['package']} {c['from'] or ''} -> {c['to'] or ''}")
@@ -153,6 +157,16 @@ def _plan_text(plan: dict) -> str:
     if plan.get("message"):
         lines.append(plan["message"])
     return "\n".join(lines)
+
+
+def _extension_text(plan: dict) -> list[str]:
+    info = plan["info"]
+    lines = [f"composer require {plan['list'][0]}"]
+    if info.get("description"):
+        lines.append(f"  {info['description']}")
+    lines.append(f"  source: {info.get('source') or 'unknown'}, licence: {', '.join(info.get('license') or []) or 'unknown'}, "
+                 f"released: {(info.get('released') or 'unknown')[:10]}")
+    return lines + [f"  note: {n}" for n in plan["notes"]]
 
 
 @contao_group.command("update")
@@ -220,17 +234,91 @@ def update(ctx, scope, packages, allow_minor, with_dependencies, plan_id, yes, b
         ctx.exit(1)
 
 
-def _carry_out(b, plan_id, yes, session, session_arg, settings):
+@contao_group.command("require")
+@click.argument("package", metavar="VENDOR/PACKAGE[:CONSTRAINT]")
+@click.option("--plan", "plan_id", help="Carry out this plan for PACKAGE (shows what would happen unless --yes)")
+@click.option("--yes", is_flag=True, help="With --plan: really carry it out")
+@click.option("--backup-dir", help="Folder on the server for the backup (outside the public folder)")
+@click.option("--backup-level", type=click.Choice(update_backup.LEVELS), default="extended", show_default=True,
+              help="basic (database, composer.json/.lock), extended (+templates, config, src, contao), full (+files)")
+@click.option("--check-url", "check_urls", multiple=True,
+              help="Page to check before and after (repeatable); default: the domains of the root pages")
+@click.option("--maintenance/--no-maintenance", default=None,
+              help="Switch the maintenance mode on during the installation (default: on)")
+@click.option("--json", "as_json", is_flag=True)
+@click.pass_context
+def require(ctx, package, plan_id, yes, backup_dir, backup_level, check_urls, maintenance, as_json):
+    """Plan the installation of one new Contao extension, or carry out a plan with --plan ID --yes."""
+    session_path = ctx.obj.get("session") or session_mod.DEFAULT_SESSION_FILE
+    session = Path(session_path).stem
+    as_json = as_json or ctx.obj.get("as_json")
+    if yes and not plan_id:
+        raise click.UsageError("--yes needs --plan ID: plan first, show the plan, then carry out exactly that one.")
+    given = {"backupDir": backup_dir, "backupLevel": backup_level, "checkUrls": list(check_urls) or None,
+             "maintenance": maintenance}
+    settings = contao_update.resolve_settings(contao_update.load_settings(session_path), given)
+    b = _get_backend(session_path)
+    if plan_id:
+        problem = _wrong_package(contao_update.load_plan(plan_id), package)
+        result = {"status": "error", "code": 1, "planId": plan_id, "message": problem} if problem else _carry_out(
+            b, plan_id, yes, session, ctx.obj.get("session"), settings, contao_require.KIND)
+        if yes and result.get("package"):
+            result.update(_after_install(b, result, session_path, _session_arg(ctx.obj.get("session"))))
+    else:
+        result = contao_require.build_plan(b, package)
+        if result["executable"]:
+            contao_update.add_manager_hint(result, manager_mod.manager_state(b))
+            result["planFile"] = contao_update.save_plan(result, session)
+    _output(result if as_json or plan_id else {"output": _plan_text(result)}, as_json)
+    if result.get("status") == "error":
+        ctx.exit(1)
+
+
+def _wrong_package(plan, spec) -> str | None:
+    """The package is named again to carry a plan out: that is the confirmation of its exact name."""
+    try:
+        name, constraint = contao_require.parse_spec(spec)
+    except ValueError as e:
+        return str(e)
+    if plan is None or not update_run.is_require(plan):
+        return None  # check_plan has the message for these
+    if name != plan["package"] or constraint not in (None, plan["constraint"]):
+        return f"This plan installs {plan['list'][0]}, not {spec}. Nothing was changed."
+    return None
+
+
+def _after_install(b, result, session_path, session_arg) -> dict:
+    """Refresh the cached schema of changed tables, and say what is left to do."""
+    synced, failed = [], []
+    for table in (result.get("migrate") or {}).get("tables", {}).get("changed", []):
+        if dca_schema.load_schema(table, session_path) is None:
+            continue
+        try:
+            dca_schema.sync_table(b, table, session_path)
+            synced.append(table)
+        except (ContaoBackendError, OSError, ValueError):
+            failed.append(table)
+    prefix = cli_prefix(session_arg)
+    steps = [{"command": f"{prefix} schema sync {t}", "optional": False,
+              "reason": f"The extension changed {t}; its cached schema could not be refreshed."} for t in failed]
+    if result.get("newCommands"):
+        steps.append({"command": f"{prefix} ext list", "optional": True,
+                      "reason": "The extension brought console commands of its own."})
+    return {"schemaSynced": synced, "nextSteps": steps}
+
+
+def _carry_out(b, plan_id, yes, session, session_arg, settings, kind="update"):
     plan = contao_update.load_plan(plan_id)
-    problem = update_run.check_plan(plan, session)
+    problem = update_run.check_plan(plan, session, kind)
     if problem:
         return {"status": "error", "code": 1, "planId": plan_id, "message": problem}
     backup_dir = settings["backupDir"]
     if not backup_dir:
         return {"status": "error", "code": 1, "planId": plan_id, "suggestedBackupDir": update_backup.suggest_location(b),
-                "message": "No backup folder set; the update does not start without one. Ask the user where "
+                "message": "No backup folder set; nothing starts without one. Ask the user where "
                            "backups of this site belong (outside the public folder), then pass --backup-dir "
-                           "(with --save to keep it for this site)."}
+                           + ("(`contao update --backup-dir ... --save` keeps it for this site)."
+                              if kind == contao_require.KIND else "(with --save to keep it for this site).")}
     options = {"backupDir": backup_dir, "backupLevel": settings["backupLevel"], "maintenance": settings["maintenance"]}
     urls = settings["checkUrls"] or site_check.default_urls(b)
     if not yes:
