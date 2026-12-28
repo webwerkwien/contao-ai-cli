@@ -201,13 +201,16 @@ def drop_data(backend, planned: list[str]) -> dict:
     digest = str((pending or {}).get("hash") or "")
     if pending is None or not digest.isalnum():
         return {"kept": "Contao did not say what it would delete."}
-    if sorted(pending.get("commands") or []) != sorted(planned):
-        return {"kept": "Contao's list is not the planned one: " + "; ".join(pending.get("commands") or ["nothing"])}
-    if not planned:
+    commands = pending.get("commands") or []
+    # The migration before this one leaves tables and columns alone, but drops an index itself.
+    gone = [c for c in planned if c not in commands and not c.startswith("DROP INDEX ")]
+    if gone or any(c not in planned for c in commands):
+        return {"kept": "Contao's list is not the planned one: " + "; ".join(commands or ["nothing"])}
+    if not commands:
         return {"dropped": []}
     code, ran = events(f"{base} --hash={digest}")
     done = [e.get("command") for e in ran if e.get("type") == "schema-result" and e.get("isSuccessful")]
-    if code != 0 or set(done) != set(planned):
+    if code != 0 or set(done) != set(commands):
         why = [str(e.get("message")) for e in ran if e.get("message") and not e.get("isSuccessful")]
         return {"error": "; ".join(why) or f"exit {code}", "dropped": done}
     return {"dropped": done}

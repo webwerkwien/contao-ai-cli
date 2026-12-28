@@ -195,6 +195,20 @@ def test_nothing_is_deleted_when_the_list_is_another(monkeypatch, listed):
     assert "code" in r["wayBack"]
 
 
+INDEX = "DROP INDEX gallery ON tl_page"
+
+
+@pytest.mark.parametrize("planned, listed, dropped", [
+    ([INDEX, *DROPS], DROPS, True), ([INDEX, *DROPS], [INDEX, *DROPS], True), (DROPS, [INDEX, *DROPS], False),
+    ([INDEX, *DROPS], [*DROPS, "DROP TABLE tl_orders"], False), ([INDEX, *DROPS], DROPS[:1], False)])
+def test_an_index_may_be_gone_already(monkeypatch, planned, listed, dropped):
+    site = RemoveSite(monkeypatch)
+    site.found = found(drops=planned)
+    site.listed = listed
+    r = run(site, remove_plan(dropData=True, drops=planned))
+    assert ("drop" in site.writes) is dropped and (r["dropData"] == {"dropped": listed}) is dropped
+
+
 def test_a_failed_deletion_keeps_the_maintenance_mode(monkeypatch):
     site = RemoveSite(monkeypatch)
     site.drop_rc = 1
