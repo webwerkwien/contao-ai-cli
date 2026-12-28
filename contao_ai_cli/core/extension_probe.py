@@ -92,7 +92,7 @@ try {
         if ($ask['templates']) {
             $known = $chosen = [];
             foreach ($out['usage'] as $row) $known[$row['table'].'.'.$row['id']] = true;
-            $fields = $db->fetchAllAssociative("SELECT TABLE_NAME AS t, COLUMN_NAME AS c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME LIKE 'tl\\_%' AND DATA_TYPE REGEXP 'char|text|blob' AND (COLUMN_NAME REGEXP '(tpl|template|_layout)$' OR TABLE_NAME = 'tl_layout') ORDER BY TABLE_NAME, ORDINAL_POSITION");
+            $fields = $db->fetchAllAssociative("SELECT TABLE_NAME AS t, COLUMN_NAME AS c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME LIKE 'tl\\_%' AND DATA_TYPE REGEXP 'char|text|blob' AND (COLUMN_NAME REGEXP '(tpl|template|_layout)$' OR TABLE_NAME = 'tl_layout' AND COLUMN_NAME IN ('jquery', 'mootools', 'scripts', 'analytics')) ORDER BY TABLE_NAME, ORDINAL_POSITION");
             $withId = $db->fetchFirstColumn("SELECT TABLE_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND COLUMN_NAME = 'id'");
             $in = implode(',', array_map([$db, 'quote'], $ask['templates']));
             foreach ($fields as ['t' => $table, 'c' => $column]) {
