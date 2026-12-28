@@ -5,7 +5,7 @@ from pathlib import Path
 
 import click
 
-from contao_ai_cli.core import (contao_ops, contao_require, contao_update, dca_schema, manager as manager_mod, session as session_mod,
+from contao_ai_cli.core import (contao_jump, contao_ops, contao_require, contao_update, dca_schema, manager as manager_mod, session as session_mod,
                                 site_check, update_backup, update_run)
 from contao_ai_cli.core.status import cli_prefix
 from contao_ai_cli.utils.contao_backend import ContaoBackendError
@@ -127,7 +127,10 @@ def _scope_option(ctx, param, value):
 def _plan_text(plan: dict) -> str:
     """The plan as a person reads it; --json carries every field."""
     if plan.get("status") == "error":
-        return f"[ERROR] {plan.get('message')}" + (f"\n\n{plan['composer']}" if plan.get("composer") else "")
+        extra = [f"  blocked {b['package']}: {b['message']}" for b in plan.get("blocked") or []] + _follow_up_text(plan) \
+            if update_run.is_jump(plan) else []
+        return "\n".join([f"[ERROR] {plan.get('message')}", *extra]) + (
+            f"\n\n{plan['composer']}" if plan.get("composer") else "")
     if "id" not in plan:
         lines = [plan.get("message", "")]
         sec, contao = plan.get("security"), plan.get("contao") or {}
@@ -139,6 +142,8 @@ def _plan_text(plan: dict) -> str:
     lines = [f"Plan {plan['id']} via {plan['via']}" + (", with dependencies" if plan.get("withDependencies") else "")]
     if update_run.is_require(plan):
         lines += _extension_text(plan)
+    elif update_run.is_jump(plan):
+        lines += _jump_text(plan)
     elif plan["list"]:  # a bare "composer update" would read as: update everything
         lines.append("composer update " + " ".join(plan["list"]))
     for c in plan["changes"]:
@@ -159,6 +164,21 @@ def _plan_text(plan: dict) -> str:
     return "\n".join(lines)
 
 
+def _jump_text(plan: dict) -> list[str]:
+    lines = [f"Contao {plan['from']} -> {plan['target']}"]
+    lines += [f"  composer.json: {r['package']} {r['from'] or '(new)'} -> {r['to']}" for r in plan["require"]]
+    return lines + [f"  note: {n}" for n in plan["notes"]] + _follow_up_text(plan)
+
+
+def _follow_up_text(plan: dict) -> list[str]:
+    todo = plan.get("followUp")
+    if not todo:
+        return []
+    lines = [f"  own .html5 template, no effect in the new version: {t}" for t in todo["html5"]]
+    lines += [f"  Twig template with a name the new version drops: {t}" for t in todo["twig"]]
+    return lines + [f"  what changes for templates and own code ({todo['phpFiles']} PHP files here): {todo['upgradeNotes']}"]
+
+
 def _extension_text(plan: dict) -> list[str]:
     info = plan["info"]
     lines = [f"composer require {plan['list'][0]}"]
@@ -175,6 +195,11 @@ def _extension_text(plan: dict) -> list[str]:
 @click.option("--package", "packages", multiple=True, help="Update exactly this installed package (repeatable)")
 @click.option("--allow-minor", "allow_minor", multiple=True,
               help="Let this package move to the next minor branch that fixes its vulnerability (repeatable, never saved)")
+@click.option("--to", "to", metavar="X.Y", help="Plan the jump of Contao to this newer branch, such as 5.7")
+@click.option("--with", "with_", multiple=True, metavar="VENDOR/PACKAGE[:CONSTRAINT]",
+              help="With --to: raise this extension in the same plan (repeatable)")
+@click.option("--ignore-html5", is_flag=True,
+              help="With --to: plan the jump although own .html5 templates stop working")
 @click.option("--with-dependencies", is_flag=True,
               help="Let dependencies move to their newest allowed version too, as the Contao Manager does")
 @click.option("--plan", "plan_id", help="Carry out this plan (shows what would happen unless --yes)")
@@ -192,12 +217,17 @@ def _extension_text(plan: dict) -> list[str]:
               help="Remove the lock of a cut-off run (only once you are sure nothing runs)")
 @click.option("--json", "as_json", is_flag=True)
 @click.pass_context
-def update(ctx, scope, packages, allow_minor, with_dependencies, plan_id, yes, backup_dir, backup_level, check_urls,
+def update(ctx, scope, packages, allow_minor, to, with_, ignore_html5, with_dependencies, plan_id, yes, backup_dir, backup_level, check_urls,
            maintenance, save, release_lock, as_json):
     """Plan an update of Contao and its packages, or carry out a plan with --plan ID --yes."""
     session_path = ctx.obj.get("session") or session_mod.DEFAULT_SESSION_FILE
     session = Path(session_path).stem
     as_json = as_json or ctx.obj.get("as_json")
+    if to and (scope or packages or allow_minor or with_dependencies or save or plan_id or yes or release_lock):
+        raise click.UsageError("--to plans a jump on its own; only --with and --ignore-html5 go with it. Carry the plan out "
+                               "with --plan ID --yes.")
+    if not to and (with_ or ignore_html5):
+        raise click.UsageError("--with and --ignore-html5 belong to --to X.Y.")
     given = {"scope": sorted(scope) or None, "backupDir": backup_dir, "backupLevel": backup_level,
              "checkUrls": list(check_urls) or None, "maintenance": maintenance}
     if save and allow_minor:
@@ -219,7 +249,18 @@ def update(ctx, scope, packages, allow_minor, with_dependencies, plan_id, yes, b
         update_run.release_lock(b)
         result = {"status": "ok", "message": "Lock removed."}
     elif plan_id:
+        plan = contao_update.load_plan(plan_id)
+        jump = bool(plan) and update_run.is_jump(plan)
+        if jump and not backup_level and settings["backupLevel"] == "basic":
+            settings = {**settings, "backupLevel": "extended"}
         result = _carry_out(b, plan_id, yes, session, ctx.obj.get("session"), settings)
+        if jump and yes and result.get("changes"):
+            result.update(_after_jump(b, session_path, _session_arg(ctx.obj.get("session"))))
+    elif to:
+        result = contao_jump.build_plan(b, to, with_=with_, ignore_html5=ignore_html5)
+        if result["executable"]:
+            contao_update.add_manager_hint(result, manager_mod.manager_state(b))
+            result["planFile"] = contao_update.save_plan(result, session)
     elif not settings["scope"] and not packages and not allow_minor:
         result = contao_update.situation_report(b)
     else:
@@ -287,17 +328,30 @@ def _wrong_package(plan, spec) -> str | None:
     return None
 
 
-def _after_install(b, result, session_path, session_arg) -> dict:
-    """Refresh the cached schema of changed tables, and say what is left to do."""
+def _refresh_schemas(b, tables, session_path) -> tuple[list[str], list[str]]:
     synced, failed = [], []
-    for table in (result.get("migrate") or {}).get("tables", {}).get("changed", []):
-        if dca_schema.load_schema(table, session_path) is None:
-            continue
+    for table in tables:
         try:
             dca_schema.sync_table(b, table, session_path)
             synced.append(table)
         except (ContaoBackendError, OSError, ValueError):
             failed.append(table)
+    return synced, failed
+
+
+def _after_jump(b, session_path, session_arg) -> dict:
+    """A new Contao has other fields everywhere: read every cached schema again."""
+    synced, failed = _refresh_schemas(b, dca_schema.cached_tables(session_path), session_path)
+    return {"schemaSynced": synced, "nextSteps": [
+        {"command": f"{cli_prefix(session_arg)} schema sync {t}", "optional": False,
+         "reason": f"The cached schema of {t} is from the older Contao and could not be refreshed."} for t in failed]}
+
+
+def _after_install(b, result, session_path, session_arg) -> dict:
+    """Refresh the cached schema of changed tables, and say what is left to do."""
+    changed = (result.get("migrate") or {}).get("tables", {}).get("changed", [])
+    synced, failed = _refresh_schemas(
+        b, [t for t in changed if dca_schema.load_schema(t, session_path) is not None], session_path)
     prefix = cli_prefix(session_arg)
     steps = [{"command": f"{prefix} schema sync {t}", "optional": False,
               "reason": f"The extension changed {t}; its cached schema could not be refreshed."} for t in failed]

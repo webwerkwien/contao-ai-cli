@@ -222,7 +222,7 @@ def build_plan(backend, spec: str, situation: dict | None = None, describe=packa
 
 # --- after resolving, before anything is installed ----------------------------------------------
 
-# Compares composer.json with the copy in the backup: anything but the one new line is a difference.
+# Compares composer.json with the copy in the backup: anything but the planned lines is a difference.
 _JSON_DIFF_PHP = (
     '$a=json_decode(file_get_contents($argv[1]),true); $b=json_decode(file_get_contents("composer.json"),true);'
     ' if(!is_array($a)||!is_array($b)){echo json_encode(["error"=>"unreadable"]); exit;}'
@@ -231,22 +231,24 @@ _JSON_DIFF_PHP = (
     ' $r=[]; $x=$a["require"]??[]; $y=$b["require"]??[];'
     ' foreach(array_unique(array_merge(array_keys($x),array_keys($y))) as $k)'
     ' if(($x[$k]??null)!==($y[$k]??null)) $r[$k]=$y[$k]??null;'
-    ' echo json_encode(["other"=>$d,"require"=>(object)$r]);'
+    ' echo json_encode(["other"=>$d,"require"=>(object)$r,"now"=>(object)$y]);'
 )
 
 
 def json_differences(backend, backup_dir: str, plan: dict) -> list[str]:
-    """[] when the new requirement is the only change in composer.json."""
+    """[] when the planned requirements are the only change in composer.json, and are all there."""
     out = backend.run_raw(f"{shlex.quote(backend.php_path)} -r '{_JSON_DIFF_PHP}' "
                           f"{shlex.quote(backup_dir + '/composer.json')}", check=False)["stdout"]
     try:
         diff = json.loads(out[out.find("{"):])
-        other, require = diff["other"], dict(diff["require"])
+        other, require, now = diff["other"], dict(diff["require"]), dict(diff.get("now") or diff["require"])
     except (ValueError, KeyError, TypeError):
         return ["composer.json could not be compared with the backup"]
     problems = [f"composer.json: {k} changed, not in the plan" for k in other]
-    if require.pop(plan["package"], None) != plan["constraint"]:
-        problems.append(f"composer.json does not require {plan['package']} {plan['constraint']}")
+    for name, _, constraint in (item.partition(":") for item in plan["list"]):
+        require.pop(name, None)
+        if now.get(name) != constraint:
+            problems.append(f"composer.json does not require {name} {constraint}")
     return problems + [f"composer.json: requirement of {k} changed, not in the plan" for k in require]
 
 

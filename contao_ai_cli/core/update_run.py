@@ -1,5 +1,10 @@
 """Carrying out a `contao update` or `contao require` plan (v1.22.0, v1.24.0) -- exactly that
-plan, or nothing. The two differ in how Composer is asked (steps 2 and 4); the rest is shared.
+plan, or nothing. They differ in how Composer is asked (steps 2 and 4); the rest is shared.
+
+A jump to a newer Contao branch (`contao update --to`, v1.25.0) differs in four more points:
+no migration may be open, the files are synchronised before the backup and after the migration
+when the major version changes (Contao 6 hashes files differently), the maintenance mode comes
+back on when a page got worse, and code and database only go back together.
 
 Order:
   1. lock on the server (`mkdir`, atomic), so a second run cannot start beside one
@@ -30,7 +35,7 @@ import secrets
 import shlex
 
 from contao_ai_cli.cli.helpers import CORE_BUNDLE
-from contao_ai_cli.core import contao_require, contao_update, resolver, site_check, update_backup
+from contao_ai_cli.core import contao_jump, contao_require, contao_update, resolver, site_check, update_backup
 from contao_ai_cli.core.bundles import run_migrations
 from contao_ai_cli.core.ext import run_json_or_raw
 from contao_ai_cli.utils.contao_backend import ContaoBackendError
@@ -41,6 +46,7 @@ PLAN_MAX_AGE = datetime.timedelta(hours=24)
 SAFE_STEPS = ("start", "recheck", "backup-check")
 NO_INSTALL_TIMEOUT = 600
 INSTALL_TIMEOUT = 900
+FILESYNC = "contao:filesync --no-interaction"
 
 
 # --- the lock on the server ------------------------------------------------------------------
@@ -123,16 +129,25 @@ def is_require(plan: dict) -> bool:
     return plan.get("kind") == contao_require.KIND
 
 
+def is_jump(plan: dict) -> bool:
+    return plan.get("kind") == contao_jump.KIND
+
+
+def _uses_require(plan: dict) -> bool:
+    """Extensions and jumps change composer.json, so Composer is asked with `require`."""
+    return is_require(plan) or is_jump(plan)
+
+
 def _dry_run(backend, composer: str, plan: dict) -> str:
-    if is_require(plan):
-        return contao_require.dry_run(backend, composer, plan["list"][0], plan.get("requireFlags"))["stdout"]
+    if _uses_require(plan):
+        return contao_require.dry_run(backend, composer, plan["list"], plan.get("requireFlags"))["stdout"]
     return contao_update._dry_run(backend, composer, plan["list"], plan.get("withDependencies", False))
 
 
 def _resolve_command(composer: str, plan: dict) -> str:
-    """Writes composer.lock (and composer.json for an extension), installs nothing."""
-    if is_require(plan):
-        return contao_require.require_command(composer, plan["list"][0], plan.get("requireFlags"), "--no-install")
+    """Writes composer.lock (and composer.json for an extension or a jump), installs nothing."""
+    if _uses_require(plan):
+        return contao_require.require_command(composer, plan["list"], plan.get("requireFlags"), "--no-install")
     items = " ".join(shlex.quote(i) for i in plan["list"])
     flags = " --with-dependencies" if plan.get("withDependencies") else ""
     return f"{composer} update {items}{flags} --no-install --no-interaction --no-ansi 2>&1"
@@ -141,7 +156,7 @@ def _resolve_command(composer: str, plan: dict) -> str:
 def _differences(backend, composer: str, plan: dict, backup: dict) -> list[str]:
     lock = locked_now(backend)
     found = lock_matches_plan(lock, plan)
-    if is_require(plan):
+    if _uses_require(plan):
         found += contao_require.json_differences(backend, backup["dir"], plan)
         found += contao_require.lock_problems(backend, composer, lock, plan["lockedBefore"])
     return found
@@ -171,6 +186,19 @@ def way_back(session: str | None, backup: dict | None, composer: str, plan: dict
     if not backup or not backup.get("dir"):
         return {"message": "No backup was made, so there is no way back from one."}
     d = shlex.quote(backup["dir"])
+    if is_jump(plan or {}):
+        cli = _cli(session)
+        return {
+            "note": "Code and database go back together: the older Contao cannot be relied on with the migrated "
+                    "database. Run these in this order; then check the pages before the last one.",
+            "together": [f"{cli} contao maintenance enable",
+                         f"cp {d}/composer.json {d}/composer.lock .", f"{composer} install --no-interaction",
+                         f"cp {d}/{shlex.quote(backup['database'])} var/backups/   # if Contao has pruned it",
+                         f"{cli} backup restore {backup['database']}", f"{cli} cache clear",
+                         f"{cli} contao maintenance disable"],
+            "warning": "Restoring the database loses everything written to it since the backup "
+                       f"({backup['database']}): orders, form entries, edits.",
+        }
     note = {"note": "Going back with the code alone leaves the extension's tables and columns in the database; "
                     "they do no harm there."} if is_require(plan or {}) else {}
     return {
@@ -186,15 +214,18 @@ def way_back(session: str | None, backup: dict | None, composer: str, plan: dict
 
 def preview(plan: dict, options: dict) -> dict:
     """What --yes would do; nothing is touched."""
+    files = is_jump(plan) and contao_jump.crosses_major(plan)
     steps = ["lock on the server", "dry run again, stop if anything differs from the plan",
+             *(["contao:filesync"] if files else []),
              f"backup ({options['backupLevel']}) to {options['backupDir']}",
              "pages and prod log read",
              "composer require --no-install, composer.json and composer.lock checked against the plan"
-             if is_require(plan) else "composer update --no-install, composer.lock checked against the plan"]
+             if _uses_require(plan) else "composer update --no-install, composer.lock checked against the plan"]
     steps += ["maintenance mode on"] if options["maintenance"] else []
-    steps += ["composer install", "contao:migrate (no DROP)", "cache clear"]
+    steps += ["composer install", "contao:migrate (no DROP)", *(["contao:filesync"] if files else []), "cache clear"]
     steps += ["maintenance mode off (only if it was off before)"] if options["maintenance"] else []
     steps += ["composer.lock, composer audit, pages and prod log checked again"]
+    steps += ["maintenance mode on again if a page got worse"] if is_jump(plan) and options["maintenance"] else []
     return {"status": "ok", "dryRun": True, "planId": plan["id"], "changes": plan["changes"],
             "branchChanges": plan.get("branchChanges", []), "steps": steps,
             "message": "Nothing was changed. Run again with --yes to carry out exactly this plan."}
@@ -264,6 +295,16 @@ def execute(backend, plan: dict, *, backup_dir: str, backup_level: str = "basic"
     return result
 
 
+def _hide_again(backend, session) -> str:
+    """After a jump with a worse page: visitors get the maintenance page, not a broken site."""
+    off = f"`{_cli(session)} contao maintenance disable`"
+    try:
+        backend.run("contao:maintenance-mode enable")
+    except ContaoBackendError as e:
+        return f" The maintenance mode could not be switched on again ({e}); the site is served as it is now."
+    return f" The maintenance mode is ON again; repair the pages or go back (see wayBack), then {off}."
+
+
 def _run(backend, plan, report, progress, backup_dir, backup_level, check_urls, maintenance, session):
     def step(name):
         progress["step"] = name
@@ -286,6 +327,12 @@ def _run(backend, plan, report, progress, backup_dir, backup_level, check_urls, 
                 "message": "Composer would now do something other than the plan (a new release, or a changed "
                            "requirement). Nothing was changed; make a new plan."}
     plan = {**plan, "lockedBefore": resolver.locked_versions(situation["lock"])}
+    if is_jump(plan):
+        still_open = contao_jump.open_migrations(situation["pendingMigrations"])
+        if still_open or situation["pendingMigrations"] is None:
+            return {**report, "stage": "recheck", "message": "Migrations are open, or could not be read: "
+                    f"{', '.join(still_open) or 'unknown'}. Run `contao migrate` first. Nothing was changed."}
+    files = is_jump(plan) and contao_jump.crosses_major(plan)
 
     # 3. backup folder, pages, log, backup
     step("backup-check")
@@ -301,6 +348,12 @@ def _run(backend, plan, report, progress, backup_dir, backup_level, check_urls, 
     if maintenance and was_on is None:
         return {**report, "stage": "backup", "message": "The state of the maintenance mode could not be read, so "
                                                         "it cannot be switched on safely. Nothing was changed."}
+    if files:  # the file table must be right before its hashes are thrown away by the migration
+        step("filesync")
+        try:
+            backend.run(FILESYNC, timeout=INSTALL_TIMEOUT)
+        except ContaoBackendError as e:
+            return {**report, "stage": "filesync", "message": f"contao:filesync failed: {e}. Nothing else was changed."}
     step("backup")
     backup = update_backup.create(backend, backup_dir, backup_level)
     report["backup"] = backup
@@ -320,7 +373,7 @@ def _run(backend, plan, report, progress, backup_dir, backup_level, check_urls, 
         return {**report, "stage": "resolve", "wayBack": back, "differences": differences, "lockKept": not ok,
                 "composer": resolved["stdout"][-3000:],
                 "message": ("Composer did not resolve to the plan; " if differences else
-                            f"composer {'require' if is_require(plan) else 'update'} failed; ")
+                            f"composer {'require' if _uses_require(plan) else 'update'} failed; ")
                            + ("composer.lock was put back from the backup. vendor/ and the database were not "
                               "touched." if ok else "putting composer.lock back did not succeed: composer.json and "
                               "composer.lock may not match the installed vendor/. The lock stays until the code is "
@@ -351,10 +404,16 @@ def _run(backend, plan, report, progress, backup_dir, backup_level, check_urls, 
     if installed["returncode"] != 0:
         return failed("install", "composer install failed.", composer=installed["stdout"][-3000:])
     step("migrate")
-    migrate = run_migrations(backend, tables=True) if is_require(plan) else run_migrations(backend)
+    migrate = run_migrations(backend, tables=True) if _uses_require(plan) else run_migrations(backend)
     report["migrate"] = migrate
     if "error" in migrate:
         return failed("migrate", f"contao:migrate failed: {migrate['error']}.")
+    if files:
+        step("filesync-after")
+        try:
+            backend.run(FILESYNC, timeout=INSTALL_TIMEOUT)
+        except ContaoBackendError as e:
+            return failed("filesync", f"contao:filesync failed after the migration: {e}.")
     step("cache")
     try:
         backend.run("cache:clear --env=prod", timeout=INSTALL_TIMEOUT)
@@ -392,6 +451,10 @@ def _run(backend, plan, report, progress, backup_dir, backup_level, check_urls, 
         report["newCommands"] = None if commands_before is None or commands_after is None else sorted(
             commands_after - commands_before)
 
+    if is_jump(plan):
+        core = next(c for c in plan["changes"] if c["package"] == resolver.CORE)
+        report.update({"from": core["from"], "to": core["to"], "followUp": plan.get("followUp")})
+
     problems = []
     if report["lockCheck"]:
         problems.append("composer.lock does not match the plan: " + "; ".join(report["lockCheck"]))
@@ -401,6 +464,11 @@ def _run(backend, plan, report, progress, backup_dir, backup_level, check_urls, 
         problems.append(f"{len(report['newLogErrors'])} new kind(s) of error in the prod log")
     report["status"] = "error" if report["lockCheck"] else (
         "warning" if report["siteCheck"]["worse"] or report["newLogErrors"] else "ok")
-    done = f"{plan['package']} installed." if is_require(plan) else "Update carried out."
+    done = f"{plan['package']} installed." if is_require(plan) else (
+        f"Contao moved from {report['from']} to {report['to']}." if is_jump(plan) else "Update carried out.")
     report["message"] = done + (" Check: " + "; ".join(problems) + "." if problems else "")
+    if is_jump(plan) and report["siteCheck"]["worse"]:
+        report.update(status="error", stage="pages")
+        report["message"] += _hide_again(backend, session) if turn_on else ""
+        report["maintenance"]["after"] = maintenance_enabled(backend)
     return report

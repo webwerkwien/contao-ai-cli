@@ -246,6 +246,14 @@ def sync_all(backend: ContaoBackend, session_path: str,
     return results
 
 
+def cached_tables(session_path: str) -> list[str]:
+    """The tables whose schema is stored for this session."""
+    try:
+        return sorted(f[:-5] for f in os.listdir(_schema_dir(session_path)) if f.endswith('.json'))
+    except OSError:
+        return []
+
+
 def load_schema(table: str, session_path: str) -> dict | None:
     """Load cached schema for *table*. Returns None if not synced yet."""
     path = _schema_path(table, session_path)

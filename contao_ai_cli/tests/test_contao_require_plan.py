@@ -179,7 +179,7 @@ def test_open_findings_stay_visible():
 def test_json_differences(answer, problems):
     backend = MagicMock(php_path="php")
     backend.run_raw.return_value = {"stdout": json.dumps(answer), "returncode": 0}
-    assert len(cr.json_differences(backend, "/srv/bak", {"package": "acme/gallery", "constraint": "^3.4"})) == problems
+    assert len(cr.json_differences(backend, "/srv/bak", {"list": ["acme/gallery:^3.4"]})) == problems
 
 
 @pytest.mark.skipif(not shutil.which("php"), reason="needs php")
@@ -199,7 +199,7 @@ def test_the_comparison_itself_in_php(tmp_path, after, problems):
                          text=True).stdout
     backend = MagicMock(php_path="php")
     backend.run_raw.return_value = {"stdout": out, "returncode": 0}
-    assert len(cr.json_differences(backend, "bak", {"package": "acme/gallery", "constraint": "^3.4"})) == problems
+    assert len(cr.json_differences(backend, "bak", {"list": ["acme/gallery:^3.4"]})) == problems
 
 
 def test_lock_problems_judges_only_what_is_new():
