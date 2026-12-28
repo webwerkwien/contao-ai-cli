@@ -488,7 +488,10 @@ the user check it in the hosting before the run.
   (Contao 6 hashes files differently). A failure has `stage: "filesync"`.
 - When a page got worse, the maintenance mode is switched on again: `status: "error"`,
   `stage: "pages"`. Not with `--no-maintenance`, or when it was already on.
-- `wayBack.together` replaces `code` and `database`: both go back, in the order given.
+- `wayBack.together` replaces `code` and `database`: both go back, in the order given,
+  with every step. It drops the tables the newer Contao created, which a restore leaves
+  behind and which would make a later jump skip a conversion, and ends with `contao migrate`.
+  When the run stopped before the migration, it brings back the code alone.
   Everything written to the site since the backup is lost, so go back early or not at all.
 - The answer has `from`, `to` and `followUp`, and `schemaSynced`: every cached schema is read
   again. `nextSteps` names those that could not be.

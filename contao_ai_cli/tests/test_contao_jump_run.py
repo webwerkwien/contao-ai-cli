@@ -41,7 +41,7 @@ class JumpSite(Site):
 
     def migrate(self, backend, tables=False):
         assert tables
-        return {**super().migrate(backend), "tables": {"created": [], "changed": ["tl_page"]}}
+        return {**super().migrate(backend), "tables": {"created": ["tl_job", "prepare_for_output_encoding"], "changed": ["tl_page"]}}
 
     def run_raw(self, command, **kwargs):
         out, rc = "", 0
@@ -155,12 +155,28 @@ def test_the_maintenance_mode_stays_out_when_deselected(monkeypatch):
     assert report["stage"] == "pages" and not site.maintenance and "maintenance on" not in site.writes
 
 
-def test_code_and_database_go_back_together():
-    back = update_run.way_back("site", {"dir": "/bak/1", "database": "b__1.sql.gz"}, "composer", jump_plan())
+BACKUP = {"dir": "/bak/1", "database": "b__1.sql.gz"}
+
+
+def test_code_and_database_go_back_together(monkeypatch):
+    back = run(JumpSite(monkeypatch))["wayBack"]
     steps = back["together"]
     order = [next(i for i, s in enumerate(steps) if part in s) for part in
-             ("maintenance enable", "composer.lock", "composer install", "backup restore", "cache clear", "maintenance disable")]
+             ("maintenance enable", "composer.lock", "composer install",
+              "DROP TABLE IF EXISTS tl_job, prepare_for_output_encoding", "backup restore", "contao migrate", "cache clear", "maintenance disable")]
     assert order == sorted(order) and "code" not in back and "together" in back["note"]
+
+
+def test_before_the_migration_the_code_alone_goes_back(monkeypatch):
+    back = run(JumpSite(monkeypatch, install=True))["wayBack"]
+    assert "composer install" in " ".join(back["together"]) and "backup restore" not in " ".join(back["together"])
+    assert "warning" not in back
+
+
+def test_unknown_new_tables_are_said_to_be_unknown():
+    back = update_run.way_back("site", BACKUP, "composer", jump_plan(), "php", {"error": "connection lost"})
+    assert "DROP TABLE" not in " ".join(back["together"]) and "not known" in back["note"]
+    assert any("backup restore" in s for s in back["together"])
 
 
 def test_plans_of_a_jump_belong_to_contao_update():

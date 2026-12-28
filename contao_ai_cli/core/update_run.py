@@ -181,24 +181,43 @@ def _cli(session: str | None) -> str:
     return "contao-ai-cli" + (f" --session {shlex.quote(session)}" if session else "")
 
 
-def way_back(session: str | None, backup: dict | None, composer: str, plan: dict | None = None) -> dict:
+def _jump_back(cli: str, d: str, backup: dict, composer: str, php: str, migrate: dict | None) -> dict:
+    """The way back from a jump. `migrate` is what the migration reported, None when it has not run.
+
+    A dump restores only the tables it holds. Those the newer Contao created would stay, and
+    one of them (`prepare_for_output_encoding`) records which texts are converted: left
+    behind, the next jump would skip the conversion. Contao also leaves its search tables out
+    of a dump, so `contao migrate` gives them the older structure again.
+    """
+    code = [f"{cli} contao maintenance enable", f"cp {d}/composer.json {d}/composer.lock .",
+            f"{composer} install --no-interaction"]
+    end = [f"{cli} cache clear", f"{cli} contao maintenance disable"]
+    if migrate is None:
+        return {"note": "The database was not migrated, so the code alone is enough.", "together": code + end}
+    created = (migrate.get("tables") or {}).get("created")
+    named = [t for t in created or [] if re.fullmatch(r"\w+", t)]
+    drop = [f"{php} bin/console dbal:run-sql 'DROP TABLE IF EXISTS {', '.join(named)}'"] if named else []
+    unknown = "" if created is not None else (
+        " Which tables the newer Contao created is not known: before the next jump, drop those that "
+        "`contao:migrate --dry-run` then lists as DROP TABLE and that were not there before.")
+    return {
+        "note": "Code and database go back together: the older Contao cannot be relied on with the migrated "
+                "database. Run these in this order." + unknown,
+        "together": [*code, *drop, f"cp {d}/{shlex.quote(backup['database'])} var/backups/   # if Contao has pruned it",
+                     f"{cli} backup restore {backup['database']}", f"{cli} contao migrate", *end],
+        "warning": "Restoring the database loses everything written to it since the backup "
+                   f"({backup['database']}): orders, form entries, edits.",
+    }
+
+
+def way_back(session: str | None, backup: dict | None, composer: str, plan: dict | None = None,
+             php: str = "php", migrate: dict | None = None) -> dict:
     """The exact commands to go back -- code and database apart."""
     if not backup or not backup.get("dir"):
         return {"message": "No backup was made, so there is no way back from one."}
     d = shlex.quote(backup["dir"])
     if is_jump(plan or {}):
-        cli = _cli(session)
-        return {
-            "note": "Code and database go back together: the older Contao cannot be relied on with the migrated "
-                    "database. Run these in this order; then check the pages before the last one.",
-            "together": [f"{cli} contao maintenance enable",
-                         f"cp {d}/composer.json {d}/composer.lock .", f"{composer} install --no-interaction",
-                         f"cp {d}/{shlex.quote(backup['database'])} var/backups/   # if Contao has pruned it",
-                         f"{cli} backup restore {backup['database']}", f"{cli} cache clear",
-                         f"{cli} contao maintenance disable"],
-            "warning": "Restoring the database loses everything written to it since the backup "
-                       f"({backup['database']}): orders, form entries, edits.",
-        }
+        return _jump_back(_cli(session), d, backup, composer, php, migrate)
     note = {"note": "Going back with the code alone leaves the extension's tables and columns in the database; "
                     "they do no harm there."} if is_require(plan or {}) else {}
     return {
@@ -406,6 +425,8 @@ def _run(backend, plan, report, progress, backup_dir, backup_level, check_urls, 
     step("migrate")
     migrate = run_migrations(backend, tables=True) if _uses_require(plan) else run_migrations(backend)
     report["migrate"] = migrate
+    if is_jump(plan):
+        back = way_back(session, backup, composer, plan, shlex.quote(backend.php_path), migrate)
     if "error" in migrate:
         return failed("migrate", f"contao:migrate failed: {migrate['error']}.")
     if files:
