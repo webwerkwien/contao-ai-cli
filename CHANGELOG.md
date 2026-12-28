@@ -23,6 +23,7 @@ Works with the same core versions as v1.23.0; nothing new needs contao-ai-core-b
 
 - `bundle install` and `bundle update` with another package point to `contao require` and
   `contao update --package` instead of Composer commands.
+- `contao update --plan` refuses a saved plan whose content was edited afterwards.
 
 ## v1.23.0 - 2026-12-22
 
