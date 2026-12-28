@@ -279,7 +279,7 @@ def preview(plan: dict, options: dict) -> dict:
              f"composer {'remove' if is_remove(plan) else 'require'} --no-install, composer.json and composer.lock checked "
              "against the plan" if _uses_require(plan) or is_remove(plan) else "composer update --no-install, composer.lock checked against the plan"]
     steps += ["maintenance mode on"] if options["maintenance"] else []
-    steps += ["composer install", "contao:migrate (no DROP)", *(["contao:filesync"] if files else []),
+    steps += ["composer install", "contao:migrate (drops no table or column; may drop an index)", *(["contao:filesync"] if files else []),
               *([f"{len(plan['drops'])} DROP statement(s) of the plan, if Contao's list is still the same"]
                 if plan.get("dropData") else []), "cache clear"]
     steps += ["maintenance mode off (only if it was off before)"] if options["maintenance"] else []

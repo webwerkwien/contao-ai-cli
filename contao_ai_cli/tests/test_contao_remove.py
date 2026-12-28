@@ -243,6 +243,25 @@ def test_composers_complaint_about_vendor_does_not_replace_the_check_of_the_lock
     assert r["stage"] == "resolve" and r["differences"] and "composer install" not in site.writes
 
 
+@pytest.mark.parametrize("now", [{"type": "gallery_reader"}, {"layouts": [3, 4]}, {"elements": [12, 13]}])
+def test_a_known_place_used_in_another_way_stops_the_run(monkeypatch, now):
+    site = RemoveSite(monkeypatch)
+    site.found = found(usage=[{**MODULE, **now}])
+    r = run(site, remove_plan(usage=[MODULE], ignoreUsage=True))
+    assert r["stage"] == "recheck" and "tl_module 7" in r["message"] and site.writes == []
+
+
+def test_less_use_than_planned_is_fine(monkeypatch):
+    site = RemoveSite(monkeypatch)
+    site.found = found(usage=[{**MODULE, "layouts": [], "name": "Renamed"}])
+    assert run(site, remove_plan(usage=[MODULE], ignoreUsage=True))["status"] == "ok"
+
+
+def test_indexes_are_named_in_the_plan():
+    kept, dropped = (cli_contao._removal_text(plan_for(probed=found(drops=[INDEX, *DROPS]), drop_data=d)) for d in (False, True))
+    assert f"  index, deleted: {INDEX}" in kept and f"  index, deleted: {INDEX}" in dropped
+
+
 def test_known_use_does_not_stop_the_run(monkeypatch):
     site = RemoveSite(monkeypatch)
     site.found = found(usage=[MODULE])
@@ -267,7 +286,8 @@ def test_plans_belong_to_their_command():
 
 
 @pytest.mark.parametrize("change", [{"dropData": True}, {"ignoreUsage": True}, {"package": "acme/other"}, {"usage": [MODULE]},
-                                    {"drops": ["DROP TABLE tl_member"]}, {"changes": []}])
+                                    {"drops": ["DROP TABLE tl_member"]}, {"changes": []}, {"code": ["src/X.php"]},
+                                    {"seen": False}, {"data": {"tables": {"tl_gallery": 0}, "columns": {}, "inside": {}}}])
 def test_an_edited_plan_is_refused(change):
     assert "does not match its id" in update_run.check_plan({**remove_plan(), **change}, "site", "remove")
 

@@ -189,6 +189,8 @@ def _removal_text(plan: dict) -> list[str]:
     for table, columns in plan["data"]["columns"].items():
         filled = ", ".join(f"{c} ({n} filled)" if n else c for c, n in columns.items())
         lines.append(f"  data, {fate}: {table}: {filled}")
+    # Contao's normal migration drops an index, whether the data stays or not.
+    lines += [f"  index, deleted: {d}" for d in plan["drops"] if d.startswith("DROP INDEX ")]
     return lines + [f"  note: {n}" for n in plan.get("notes") or []]
 
 

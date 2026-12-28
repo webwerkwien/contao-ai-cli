@@ -352,8 +352,8 @@ contao-ai-cli contao remove terminal42/contao-leads --plan <id> --backup-dir <di
 |---|---|
 | `usage` | `{table, id, pid, type, name}`; modules also `layouts` and `elements` (ids that include them) |
 | `types`, `commands` | element, module, page and form field types and console commands that go |
-| `data` | `{tables: {name: rows}, columns: {table: {column: filled values}}, inside: {table: content elements}}`; `inside` counts elements placed in the extension's records, which `--drop-data` leaves behind in `tl_content` without a parent |
-| `drops` | the statements that would delete them |
+| `data` | (empty, `0` and the default of a column do not count as filled) `{tables: {name: rows}, columns: {table: {column: filled values}}, inside: {table: content elements}}`; `inside` counts elements placed in the extension's records, which `--drop-data` leaves behind in `tl_content` without a parent |
+| `drops` | the statements that would delete them; a `DROP INDEX` is carried out by the normal migration also when the data stays |
 | `code`, `templates` | project files that name its classes; own templates with the name of one of its templates |
 | `seen` | `false`: Contao does not show what the package brings, so use and data are unknown |
 

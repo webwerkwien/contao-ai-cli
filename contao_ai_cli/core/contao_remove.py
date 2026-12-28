@@ -66,7 +66,7 @@ def _needed(backend, package: str) -> dict | None:
 def id_items(plan: dict) -> list[str]:
     """What makes the plan this plan, besides lock and changes: an edited one no longer matches its id."""
     return [KIND, plan["package"], f"drop={bool(plan.get('dropData'))}", f"ignore={bool(plan.get('ignoreUsage'))}",
-            *plan["drops"], json.dumps(plan["usage"], sort_keys=True)]
+            *plan["drops"], json.dumps([plan[k] for k in ("usage", "data", "seen", "code", "templates")], sort_keys=True)]
 
 
 def usage_text(entry: dict) -> str:
@@ -169,10 +169,16 @@ def build_plan(backend, package: str, drop_data: bool = False, ignore_usage: boo
 
 def changed_since(plan: dict, found: dict) -> str | None:
     """Why the plan no longer describes the site; None when it does."""
-    known = {extension_probe.usage_key(u) for u in plan["usage"]}
-    new = [u for u in found["usage"] if extension_probe.usage_key(u) not in known]
+    known = {extension_probe.usage_key(u): u for u in plan["usage"]}
+
+    def more(now):
+        then = known.get(extension_probe.usage_key(now))
+        return then is None or then["type"] != now["type"] or any(
+            set(now.get(k) or []) - set(then.get(k) or []) for k in ("layouts", "elements"))
+
+    new = [u for u in found["usage"] if more(u)]
     if new:
-        return "The extension is used in more places than the plan says: " + "; ".join(map(usage_text, new))
+        return "The extension is used in more places, or in another way, than the plan says: " + "; ".join(map(usage_text, new))
     if found["seen"] != plan["seen"]:
         return "Contao now shows something else of the extension than for the plan."
     if plan.get("dropData") and (sorted(found["drops"]) != sorted(plan["drops"]) or found["pendingDrops"]):
