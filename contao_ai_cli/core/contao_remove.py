@@ -45,6 +45,15 @@ def dry_run(backend, composer: str, package: str) -> dict:
     return backend.run_raw(remove_command(composer, package, "--dry-run"), timeout=DRY_RUN_TIMEOUT, check=False)
 
 
+def resolved(result: dict, package: str) -> bool:
+    """Whether `composer remove --no-install` got through.
+
+    Composer looks into vendor/ afterwards, finds the package there because nothing was to be
+    installed, and ends with exit 2. composer.json and composer.lock are checked in any case.
+    """
+    return result["returncode"] == 0 or f"Removal failed, {package} is still present" in result["stdout"]
+
+
 def _needed(backend, package: str) -> dict | None:
     out = backend.run_raw(f"{shlex.quote(backend.php_path)} -r '{_NEEDED_PHP}' {shlex.quote(package)}", check=False)["stdout"]
     try:
@@ -146,7 +155,11 @@ def build_plan(backend, package: str, drop_data: bool = False, ignore_usage: boo
     if found["templates"]:
         notes.append("Own templates with the name of one of its templates: " + ", ".join(found["templates"]))
     if found["drops"] and not drop_data:
-        notes.append("Its tables and columns stay in the database; --drop-data plans to delete them.")
+        notes.append("Its tables and columns stay in the database; --drop-data plans to delete them. A later jump to "
+                     "Contao 6 does not convert the texts in them.")
+    if drop_data and found["data"]["inside"]:
+        inside = ", ".join(f"{n} inside {t}" for t, n in found["data"]["inside"].items())
+        notes.append(f"Content elements stay behind in tl_content without a parent: {inside}.")
     remaining = [{"package": p, **e} for p, entries in (situation["findings"] or {}).items() for e in entries]
     plan = {**base, **details, "status": "ok", "executable": True, "notes": notes, "branchChanges": [], "fixes": [],
             "remaining": remaining, "blocked": [], "rounds": [], "pendingMigrations": situation["pendingMigrations"],

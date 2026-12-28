@@ -92,6 +92,13 @@ try {
         foreach ($ask['tables'] as $table) {
             if (in_array($table, $existing, true)) $out['tables'][$table] = (int) $db->fetchOne('SELECT COUNT(*) FROM '.$q($table));
         }
+        $out['inside'] = [];
+        if ($ask['tables']) {
+            $in = implode(',', array_map([$db, 'quote'], $ask['tables']));
+            foreach ($db->fetchAllAssociative("SELECT ptable, COUNT(*) AS n FROM tl_content WHERE ptable IN ($in) GROUP BY ptable ORDER BY ptable") as $row) {
+                $out['inside'][$row['ptable']] = (int) $row['n'];
+            }
+        }
         foreach ($ask['columns'] as $table => $columns) {
             if (!in_array($table, $existing, true)) continue;
             $defaults = array_column($db->fetchAllAssociative('SHOW COLUMNS FROM '.$q($table)), 'Default', 'Field');
@@ -227,8 +234,9 @@ def probe(backend, packages) -> dict:
         if "error" in full:
             raise ProbeError("site-does-not-boot", f"Contao does not start as the site is now: {full['error']}")
         if "error" in reduced:
-            raise ProbeError("needed-by-config", "Without the extension Contao does not start: "
-                                                 f"{reduced['error']} Take out what still refers to it, then plan again.")
+            # Symfony goes on with a list of every namespace it knows.
+            why = reduced["error"].split(" Looked for namespace ")[0].rstrip(". ")
+            raise ProbeError("needed-by-config", f"Without the extension Contao does not start: {why}. Take out what still refers to it, then plan again.")
         if not isinstance(full.get("schema"), list) or not isinstance(reduced.get("schema"), list):
             raise ProbeError("probe-failed", "Contao did not say what its schema update would do.")
 
@@ -255,7 +263,8 @@ def probe(backend, packages) -> dict:
         "seen": bool(only("bundles")), "bundles": only("bundles"), "types": types, "commands": only("commands"),
         "drops": drops, "pendingDrops": [c for c in before if is_drop(c)],
         "usage": found["usage"],
-        "data": {"tables": dict(found["tables"] or {}), "columns": dict(found["columns"] or {})},
+        "data": {"tables": dict(found["tables"] or {}), "columns": dict(found["columns"] or {}),
+                 "inside": dict(found["inside"] or {})},
         "code": found["code"], "templates": found["templates"],
     }
 

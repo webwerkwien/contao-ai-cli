@@ -20,7 +20,7 @@ MODULE = {"table": "tl_module", "id": 7, "pid": 1, "type": "gallery_list", "name
 
 def found(**over):
     return {"seen": True, "bundles": ["Gallery"], "types": {"module": ["gallery_list"]}, "commands": [], "drops": list(DROPS),
-            "pendingDrops": [], "usage": [], "data": {"tables": {"tl_gallery": 4}, "columns": {"tl_page": {"galleryId": 2}}},
+            "pendingDrops": [], "usage": [], "data": {"tables": {"tl_gallery": 4}, "columns": {"tl_page": {"galleryId": 2}}, "inside": {"tl_gallery": 3}},
             "code": [], "templates": [], **over}
 
 
@@ -98,6 +98,11 @@ def test_other_pending_deletions_do_not_stop_a_plan_that_keeps_the_data():
     assert plan_for(probed=found(pendingDrops=["DROP TABLE tl_old"]))["executable"]
 
 
+def test_elements_left_without_a_parent_are_named():
+    assert any("3 inside tl_gallery" in n for n in plan_for(drop_data=True)["notes"])
+    assert not any("inside" in n for n in plan_for()["notes"])
+
+
 def test_the_choices_are_part_of_the_id():
     ids = {plan_for(**o)["id"] for o in ({}, {"drop_data": True}, {"ignore_usage": True})}
     assert len(ids) == 3
@@ -134,8 +139,11 @@ class RemoveSite(Site):
         elif " remove " in command:
             assert "--no-install" in command
             self.writes.append("composer remove --no-install")
-            for p in (PKG, HELPER):
-                del self.lock[p]
+            if not self.fail.get("resolve"):
+                for p in (PKG, HELPER):
+                    del self.lock[p]
+            # Composer looks into vendor/ afterwards, also with --no-install.
+            rc, out = 2, self.fail.get("resolve") or f"Removal failed, {PKG} is still present, it may be required by another package."
         elif "--with-deletes" in command and "--dry-run" in command:
             out = json.dumps({"type": "schema-pending", "commands": self.listed, "hash": "abc123"})
         elif "--with-deletes" in command:
@@ -207,6 +215,18 @@ def test_a_changed_site_stops_before_the_backup(monkeypatch, now, plan):
     site.found = now
     r = run(site, remove_plan(**plan))
     assert r["stage"] == "recheck" and site.writes == [] and not site.locked
+
+
+def test_a_failed_removal_is_named(monkeypatch):
+    site = RemoveSite(monkeypatch, resolve="Problem 1")
+    r = run(site)
+    assert r["stage"] == "resolve" and r["message"].startswith("composer remove failed") and "maintenance on" not in site.writes
+
+
+def test_composers_complaint_about_vendor_does_not_replace_the_check_of_the_lock(monkeypatch):
+    site = RemoveSite(monkeypatch, resolve=f"Removal failed, {PKG} is still present")
+    r = run(site)
+    assert r["stage"] == "resolve" and r["differences"] and "composer install" not in site.writes
 
 
 def test_known_use_does_not_stop_the_run(monkeypatch):

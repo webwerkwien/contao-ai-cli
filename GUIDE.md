@@ -340,6 +340,9 @@ contao-ai-cli contao remove terminal42/contao-leads --plan <id> --backup-dir <di
 4. **Data.** `data` names every table with its rows and every column with the number of filled
    values. They stay by default, and the extension finds them again when it is installed later.
    Plan with `--drop-data` only when the user has seen these numbers and wants them deleted.
+   One limit: data kept across the jump to Contao 6 stays in the old notation. Contao 5.7 lists
+   the text fields to convert from the installed extensions only, so an extension installed again
+   on Contao 6 may show `&amp;` or `&#60;` in its old texts.
 5. **Carry out** with the package name, `--plan <id>` and `--yes`. The run reads the use again
    first and stops if the extension is used in more places than the plan says.
 
@@ -349,7 +352,7 @@ contao-ai-cli contao remove terminal42/contao-leads --plan <id> --backup-dir <di
 |---|---|
 | `usage` | `{table, id, pid, type, name}`; modules also `layouts` and `elements` (ids that include them) |
 | `types`, `commands` | element, module, page and form field types and console commands that go |
-| `data` | `{tables: {name: rows}, columns: {table: {column: filled values}}}` |
+| `data` | `{tables: {name: rows}, columns: {table: {column: filled values}}, inside: {table: content elements}}`; `inside` counts elements placed in the extension's records, which `--drop-data` leaves behind in `tl_content` without a parent |
 | `drops` | the statements that would delete them |
 | `code`, `templates` | project files that name its classes; own templates with the name of one of its templates |
 | `seen` | `false`: Contao does not show what the package brings, so use and data are unknown |

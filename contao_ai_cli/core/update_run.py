@@ -394,7 +394,7 @@ def _run(backend, plan, report, progress, backup_dir, backup_level, check_urls, 
     if is_remove(plan):
         problem = contao_remove.probe_again(backend, plan)
         if problem:
-            return {**report, "stage": "recheck", "message": f"{problem} Nothing was changed; make a new plan."}
+            return {**report, "stage": "recheck", "message": f"{problem.rstrip('.')}. Nothing was changed; make a new plan."}
     files = is_jump(plan) and contao_jump.crosses_major(plan)
 
     # 3. backup folder, pages, log, backup
@@ -429,8 +429,9 @@ def _run(backend, plan, report, progress, backup_dir, backup_level, check_urls, 
     # 4. only composer.lock is written
     step("resolve")
     resolved = backend.run_raw(_resolve_command(composer, plan), timeout=NO_INSTALL_TIMEOUT, check=False)
-    differences = _differences(backend, composer, plan, backup) if resolved["returncode"] == 0 else []
-    if resolved["returncode"] != 0 or differences:
+    done = contao_remove.resolved(resolved, plan["package"]) if is_remove(plan) else resolved["returncode"] == 0
+    differences = _differences(backend, composer, plan, backup) if done else []
+    if not done or differences:
         d = shlex.quote(backup["dir"])
         backend.run_raw(f"cp {d}/composer.lock composer.lock && cp {d}/composer.json composer.json", check=False)
         restored = locked_now(backend)
