@@ -17,7 +17,10 @@ Works with the same core versions as v1.25.0; nothing new needs contao-ai-core-b
   columns with what is in them.
 - A plan for an extension that is still used is refused; `--ignore-usage` plans it knowingly.
 - The extension's tables and columns stay. `--drop-data` plans to delete them too, through
-  Contao's own migration and only while its list is the planned one.
+  Contao's own migration and only while it would delete nothing else. Contao drops an index of
+  the extension in both cases; the plan names it.
+- The plan says that a later jump to Contao 6 does not convert texts kept from a removed
+  extension.
 - Refused before Composer runs: a package another one needs, and one `composer.json` does not
   name. Composer would update other packages instead.
 
