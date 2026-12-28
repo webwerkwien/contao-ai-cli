@@ -21,6 +21,11 @@ Works with the same core versions as v1.24.0; nothing new needs contao-ai-core-b
   together, and reads every cached schema again.
 - `health` names the command next to newer Contao branches.
 
+### Fixed
+
+- `contao update` and `contao require` answer with `wayBack` also when the connection breaks
+  after the backup was made.
+
 ## v1.24.0 - 2026-12-28
 
 Works with the same core versions as v1.23.0; nothing new needs contao-ai-core-bundle.
