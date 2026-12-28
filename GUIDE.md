@@ -263,6 +263,7 @@ it explains more:
 | `own-bundle` | the two contao-ai bundles: `bundle install` |
 | `unstable` | only a development or beta version fits; it has to be asked for by name (`vendor/package:dev-main`) |
 | `plugin-not-allowed` | a Composer plugin would come in that the project has not decided on. It runs code during every Composer call, so ask the user, then set `allow-plugins` as the message says and plan again |
+| `unknown-type` | nobody says what a package that comes along is; it could be a Composer plugin |
 | `moves-too-much` | see step 1 |
 | `bad-name`, `no-lock`, `out-of-memory`, `unresolved`, `unreadable` | as `message` says |
 
@@ -276,8 +277,10 @@ it explains more:
 | `nextSteps` | what is left to do |
 
 **Afterwards** the extension is installed, not set up: modules, elements and settings are
-still to be made. Going back with the code alone leaves its tables and columns in the
-database, where they do no harm. There is no command that removes an extension.
+still to be made. There is no command that removes an extension. After the way back its
+tables stay in the database, and after restoring the code alone also its columns; they do no
+harm, and `contao migrate --dry-run` lists them as `DROP` statements (Contao 5.7 may list a
+`PrepareForOutputEncodingMigration` with them).
 
 **Any other Composer package** (a library, a Symfony bundle) is outside this CLI, and that is
 the one place where "None of it happens if you go around this CLI" does not apply. Take the

@@ -1,5 +1,7 @@
 """Planning `contao require` (core/contao_require.py, v1.24.0): nothing on the site changes."""
 import json
+import shutil
+import subprocess
 from unittest.mock import MagicMock
 
 import pytest
@@ -149,6 +151,14 @@ def test_plugin_without_permission():
     assert plan(Server(OK, allow='{"acme/helper":true}'), desc=desc)["executable"]
 
 
+def test_unknown_type_of_a_dependency_is_asked_on_the_server():
+    desc = describe({"acme/gallery": "contao-bundle"})
+    assert plan(Server(OK, show='{"type": "composer-plugin"}'), desc=desc)["reason"] == "plugin-not-allowed"
+    assert plan(Server(OK, show='{"type": "library"}'), desc=desc)["executable"]
+    p = plan(Server(OK, show=""), desc=desc)
+    assert p["reason"] == "unknown-type" and "acme/helper" in p["message"]
+
+
 def test_notes():
     p = plan(Server(OK), desc=describe(abandoned="acme/new", managerPlugin=False))
     assert p["executable"] and "acme/new" in p["notes"][0] and "does not load" in p["notes"][1]
@@ -172,9 +182,32 @@ def test_json_differences(answer, problems):
     assert len(cr.json_differences(backend, "/srv/bak", {"package": "acme/gallery", "constraint": "^3.4"})) == problems
 
 
+@pytest.mark.skipif(not shutil.which("php"), reason="needs php")
+@pytest.mark.parametrize("after,problems", [
+    ({"require": {"a/b": "1", "acme/gallery": "^3.4"}, "config": {"x": "1"}}, 0),
+    ({"require": {"acme/gallery": "^3.4", "a/b": "1"}, "config": {"x": "1"}}, 0),
+    ({"require": {"a/b": "1", "acme/gallery": "^3.4"}, "config": {"x": 1}}, 1),
+    ({"require": {"a/b": "1", "acme/gallery": "^3.4"}, "config": {"x": "1"}, "require-dev": {}}, 1),
+    ({"require": {"a/b": "2", "acme/gallery": "^3.4"}, "config": {"x": "1"}}, 1)])
+def test_the_comparison_itself_in_php(tmp_path, after, problems):
+    (tmp_path / "bak").mkdir()
+    (tmp_path / "bak/composer.json").write_text(json.dumps({"require": {"a/b": "1"}, "config": {"x": "1"}}))
+    (tmp_path / "composer.json").write_text(json.dumps(after))
+    # A file, not -r: Windows would take the quotes out of the argument.
+    (tmp_path / "diff.php").write_text("<?php " + cr._JSON_DIFF_PHP)
+    out = subprocess.run([shutil.which("php"), "diff.php", "bak/composer.json"], cwd=tmp_path, capture_output=True,
+                         text=True).stdout
+    backend = MagicMock(php_path="php")
+    backend.run_raw.return_value = {"stdout": out, "returncode": 0}
+    assert len(cr.json_differences(backend, "bak", {"package": "acme/gallery", "constraint": "^3.4"})) == problems
+
+
 def test_lock_problems_judges_only_what_is_new():
     lock = {"packages": [{"name": "acme/old", "type": "composer-plugin"}, {"name": "acme/new", "type": "composer-plugin"}]}
     backend = MagicMock(php_path="php")
     backend.run_raw.return_value = {"stdout": "{}", "returncode": 0}
+    unknown = cr.lock_problems(backend, "composer", {"packages": [{"name": "acme/x"}]}, {})
+    assert "acme/x" in unknown[0] and "type" in unknown[0]
+    assert cr.lock_problems(backend, "composer", None, {}) != []
     assert "acme/new" in cr.lock_problems(backend, "composer", lock, {"acme/old": "1.0"})[0]
     assert cr.lock_problems(backend, "composer", lock, {"acme/old": "1.0", "acme/new": "1.0"}) == []

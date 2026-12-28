@@ -173,7 +173,7 @@ def dependency_changes(before: dict | None, after: dict | None, package: str) ->
 MIGRATE_TIMEOUT = 600
 
 
-_TABLE_STATEMENT = re.compile(r"^\s*(CREATE|ALTER) TABLE `?(\w+)`?", re.I)
+_TABLE_STATEMENT = re.compile(r"^\s*(CREATE|ALTER) TABLE (?:IF NOT EXISTS )?`?(\w+)`?", re.I)
 
 
 def _touched_tables(events) -> dict:

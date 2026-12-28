@@ -20,11 +20,12 @@ DRY = "  - Upgrading symfony/http-kernel (v7.4.26 => v7.4.27)\n"
 
 
 def make_plan(**over):
-    plan = {"id": "0123456789ab", "session": "site", "executable": True, "lockHash": "h1",
+    plan = {"session": "site", "executable": True, "lockHash": "h1",
             "list": ["symfony/http-kernel:7.4.*"], "withDependencies": False, "changes": CHANGES,
             "fixes": [{"package": "symfony/http-kernel", "id": "PKSA-1"}],
             "created": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
-    return {**plan, **over}
+    plan = {**plan, **over}
+    return plan if "id" in over else {**plan, "id": contao_update.id_of(plan)}
 
 
 class Site:
@@ -309,21 +310,21 @@ class TestCommand:
 
     def test_without_yes_only_a_preview(self, tmp_path, monkeypatch):
         result, executed, backend = self._invoke(tmp_path, monkeypatch,
-                                                 ["--plan", "0123456789ab", "--backup-dir", "x", "--json"])
+                                                 ["--plan", make_plan()["id"], "--backup-dir", "x", "--json"])
         data = json.loads(result.output)
         assert data["dryRun"] is True and executed == []
         assert data["checkUrls"] == ["https://example.com/"]
         backend.run.assert_not_called()
 
     def test_without_backup_dir_nothing_starts_and_a_place_is_suggested(self, tmp_path, monkeypatch):
-        result, executed, _ = self._invoke(tmp_path, monkeypatch, ["--plan", "0123456789ab", "--yes", "--json"])
+        result, executed, _ = self._invoke(tmp_path, monkeypatch, ["--plan", make_plan()["id"], "--yes", "--json"])
         data = json.loads(result.output)
         assert result.exit_code == 1 and executed == []
         assert data["suggestedBackupDir"] == "../private/contao-ai-backups"
 
     def test_with_yes_and_backup_dir_it_runs(self, tmp_path, monkeypatch):
         result, executed, _ = self._invoke(tmp_path, monkeypatch,
-                                           ["--plan", "0123456789ab", "--yes", "--backup-dir", "x", "--json"])
+                                           ["--plan", make_plan()["id"], "--yes", "--backup-dir", "x", "--json"])
         assert executed and executed[0]["backup_dir"] == "x" and executed[0]["maintenance"] is True
 
 
@@ -374,7 +375,7 @@ class TestSettings:
         return result, planned, executed, path
 
     def test_saved_backup_dir_and_maintenance_are_used(self, tmp_path, monkeypatch):
-        _, _, executed, _ = self._invoke(tmp_path, monkeypatch, ["--plan", "0123456789ab", "--yes", "--json"],
+        _, _, executed, _ = self._invoke(tmp_path, monkeypatch, ["--plan", make_plan()["id"], "--yes", "--json"],
                                          update={"backupDir": "../private/b", "maintenance": False})
         assert executed[0]["backup_dir"] == "../private/b" and executed[0]["maintenance"] is False
 

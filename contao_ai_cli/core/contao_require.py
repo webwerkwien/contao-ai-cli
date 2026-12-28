@@ -171,6 +171,13 @@ def build_plan(backend, spec: str, situation: dict | None = None, describe=packa
                       info=info)
     added = [c for c in changes if c["action"] == "install" and c["package"] != package and c["package"] not in versions]
     alongside = [describe(c["package"], c["to"]) for c in added]
+    for i in alongside:
+        if not i["known"]:
+            i["type"] = _type_on_server(backend, composer, i["package"], i["version"])
+    untyped = [i["package"] for i in alongside if not i["type"]]
+    if untyped:
+        return refuse("unknown-type", f"Neither Packagist nor Composer on the server says what {', '.join(untyped)} is; "
+                                      f"it could be a Composer plugin. Plan again later, or check the package's repository.")
     denied = blocked_plugins({i["package"]: i["type"] for i in alongside}, allow_plugins(backend, composer)) \
         if any(i["type"] in resolver.PLUGIN_TYPES for i in alongside) else []
     if denied:
@@ -208,7 +215,7 @@ _JSON_DIFF_PHP = (
     '$a=json_decode(file_get_contents($argv[1]),true); $b=json_decode(file_get_contents("composer.json"),true);'
     ' if(!is_array($a)||!is_array($b)){echo json_encode(["error"=>"unreadable"]); exit;}'
     ' $d=[]; foreach(array_unique(array_merge(array_keys($a),array_keys($b))) as $k)'
-    ' if($k!=="require" && ($a[$k]??null)!=($b[$k]??null)) $d[]=(string)$k;'
+    ' if($k!=="require" && (($a[$k]??null)!==($b[$k]??null) || isset($a[$k])!==isset($b[$k]))) $d[]=(string)$k;'
     ' $r=[]; $x=$a["require"]??[]; $y=$b["require"]??[];'
     ' foreach(array_unique(array_merge(array_keys($x),array_keys($y))) as $k)'
     ' if(($x[$k]??null)!==($y[$k]??null)) $r[$k]=$y[$k]??null;'
@@ -232,8 +239,14 @@ def json_differences(backend, backup_dir: str, plan: dict) -> list[str]:
 
 
 def lock_problems(backend, composer: str, lock: dict | None, before: dict) -> list[str]:
-    """Composer plugins that came in without permission, by the types in the new composer.lock."""
+    """Composer plugins that came in without permission, by the types in the new composer.lock.
+    A package without a type counts as a problem: Composer always writes one."""
+    if lock is None:
+        return ["composer.lock could not be read, so new Composer plugins could not be ruled out"]
     types = {p: t for p, t in resolver.locked_types(lock).items() if p not in before}
+    untyped = sorted(p for p, t in types.items() if not t)
+    if untyped:
+        return [f"composer.lock gives no type for {', '.join(untyped)}; it could be a Composer plugin"]
     if not any(t in resolver.PLUGIN_TYPES for t in types.values()):
         return []
     denied = blocked_plugins(types, allow_plugins(backend, composer))

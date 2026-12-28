@@ -145,6 +145,14 @@ def plan_id(lock_hash: str, items: list[str], with_dependencies: bool, changes: 
     return hashlib.sha256(material.encode()).hexdigest()[:12]
 
 
+def id_of(plan: dict) -> str:
+    """The id this plan's content gives. A saved plan that was edited no longer matches its own."""
+    items = plan["list"]
+    if plan.get("kind") == "require":
+        items = ["require", *items, *(plan.get("requireFlags") or [])]
+    return plan_id(plan["lockHash"], items, plan.get("withDependencies", False), plan["changes"])
+
+
 def _move_group(lock, package: str) -> list[str]:
     """`package` and the installed packages bound to it by self.version: they move together."""
     return [package, *sorted(resolver.self_version_siblings(lock, [package]) & set(resolver.locked_versions(lock)))]

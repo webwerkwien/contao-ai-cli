@@ -49,7 +49,7 @@ class RequireSite(Site):
         elif 'json_encode(["other"' in command:
             out = json.dumps(self.json_diff)
         elif " -r " in command and "composer.lock" in command:
-            out = json.dumps({"packages": [{"name": n, "version": v, "type": self.types.get(n)}
+            out = json.dumps({"packages": [{"name": n, "version": v, "type": self.types.get(n, "library")}
                                            for n, v in self.lock.items()]})
         else:
             return super().run_raw(command, **kwargs)
@@ -111,6 +111,23 @@ def test_plans_belong_to_their_command():
     assert update_run.check_plan(require_plan(), "site", "require") is None
 
 
+@pytest.mark.parametrize("change", [{"list": ["acme/other:^1.0"]}, {"requireFlags": ["; id"]}, {"changes": []},
+                                    {"constraint": "^9"}, {"package": "acme/other"}])
+def test_an_edited_plan_is_refused(change):
+    assert "does not match its id" in update_run.check_plan({**require_plan(), **change}, "site", "require")
+
+
+def test_an_edited_update_plan_is_refused():
+    assert "does not match its id" in update_run.check_plan({**make_plan(), "withDependencies": True}, "site")
+
+
+def test_a_failed_install_keeps_the_way_back(monkeypatch):
+    site = RequireSite(monkeypatch, install=True)
+    report = run(site)
+    assert report["stage"] == "install" and report["status"] == "error"
+    assert "composer.json" in report["wayBack"]["code"][0]
+
+
 def test_console_commands_are_not_asked_without_the_core_bundle():
     class Backend:
         def run(self, *a, **k):
@@ -120,7 +137,7 @@ def test_console_commands_are_not_asked_without_the_core_bundle():
 
 def test_tables_from_the_schema_statements():
     event = {"type": "schema-result", "isSuccessful": True}
-    events = [{**event, "command": "CREATE TABLE tl_gallery (id INT)"}, {**event, "command": "ALTER TABLE tl_page ADD x INT"},
+    events = [{**event, "command": "CREATE TABLE IF NOT EXISTS `tl_gallery` (id INT)"}, {**event, "command": "ALTER TABLE tl_page ADD x INT"},
               {**event, "command": "ALTER TABLE tl_gallery ADD y INT"},
               {**event, "isSuccessful": False, "command": "ALTER TABLE tl_user ADD x INT"}]
     assert bundles._touched_tables(events) == {"created": ["tl_gallery"], "changed": ["tl_page"]}

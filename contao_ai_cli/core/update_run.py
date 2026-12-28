@@ -211,6 +211,9 @@ def check_plan(plan: dict | None, session: str, kind: str = "update") -> str | N
         return f"This plan was made for session {plan.get('session')!r}, not {session!r}."
     if not plan.get("executable"):
         return "This plan changes nothing; there is nothing to carry out."
+    if contao_update.id_of(plan) != plan.get("id") or (
+            is_require(plan) and plan["list"] != [f"{plan.get('package')}:{plan.get('constraint')}"]):
+        return "The content of this plan does not match its id: it was edited. Make a new one."
     try:
         created = datetime.datetime.fromisoformat(plan["created"])
     except (KeyError, ValueError):
