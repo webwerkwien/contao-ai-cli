@@ -493,6 +493,7 @@ the user check it in the hosting before the run.
   behind and which would make a later jump skip a conversion, and ends with `contao migrate`.
   When the run stopped before the migration, it brings back the code alone.
   Everything written to the site since the backup is lost, so go back early or not at all.
+  Contao keeps the system log out of its dumps, so the log is not brought back.
 - The answer has `from`, `to` and `followUp`, and `schemaSynced`: every cached schema is read
   again. `nextSteps` names those that could not be.
 

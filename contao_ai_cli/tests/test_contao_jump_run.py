@@ -35,13 +35,14 @@ class JumpSite(Site):
         now = dict(i.split(":", 1) for i in LIST)
         self.json_diff = {"other": [], "require": {k: now[k] for k in list(now)[:2]}, "now": now}
         self.dry_commands = []
+        self.tables = ["tl_page tl_log", "tl_page tl_log tl_job prepare_for_output_encoding"]
 
     def situation(self, backend):
         return {**super().situation(backend), "pendingMigrations": self.pending}
 
     def migrate(self, backend, tables=False):
         assert tables
-        return {**super().migrate(backend), "tables": {"created": ["tl_job", "prepare_for_output_encoding"], "changed": ["tl_page"]}}
+        return {**super().migrate(backend), "tables": {"created": ["tl_job", "tl_log"], "changed": ["tl_page"]}}
 
     def run_raw(self, command, **kwargs):
         out, rc = "", 0
@@ -53,6 +54,8 @@ class JumpSite(Site):
             self.writes.append("composer require --no-install")
             self.lock[CORE] = self.new
             del self.lock["acme/old"]
+        elif "information_schema.TABLES" in command:
+            out = " t \n" + "\n".join(f" @@{t} " for t in self.tables.pop(0).split())
         elif " config allow-plugins " in command:
             out = "{}"
         elif 'json_encode(["other"' in command:
@@ -163,7 +166,7 @@ def test_code_and_database_go_back_together(monkeypatch):
     steps = back["together"]
     order = [next(i for i, s in enumerate(steps) if part in s) for part in
              ("maintenance enable", "composer.lock", "composer install",
-              "DROP TABLE IF EXISTS tl_job, prepare_for_output_encoding", "backup restore", "contao migrate", "cache clear", "maintenance disable")]
+              "DROP TABLE IF EXISTS prepare_for_output_encoding, tl_job'", "backup restore", "contao migrate", "cache clear", "maintenance disable")]
     assert order == sorted(order) and "code" not in back and "together" in back["note"]
 
 
@@ -174,9 +177,22 @@ def test_before_the_migration_the_code_alone_goes_back(monkeypatch):
 
 
 def test_unknown_new_tables_are_said_to_be_unknown():
-    back = update_run.way_back("site", BACKUP, "composer", jump_plan(), "php", {"error": "connection lost"})
+    back = update_run.way_back("site", BACKUP, "composer", jump_plan(), "php", True, None)
     assert "DROP TABLE" not in " ".join(back["together"]) and "not known" in back["note"]
     assert any("backup restore" in s for s in back["together"])
+
+
+@pytest.mark.parametrize("tables", [["", "tl_page tl_job"], ["tl_page", ""]])
+def test_unreadable_tables_are_never_dropped_on_a_guess(monkeypatch, tables):
+    site = JumpSite(monkeypatch)
+    site.tables = tables
+    back = run(site)["wayBack"]
+    assert "DROP TABLE" not in " ".join(back["together"]) and "not known" in back["note"]
+
+
+def test_a_broken_connection_keeps_the_way_back(monkeypatch):
+    report = run(JumpSite(monkeypatch, connection="install"))
+    assert report["lockKept"] and "composer install" in " ".join(report["wayBack"]["together"])
 
 
 def test_plans_of_a_jump_belong_to_contao_update():

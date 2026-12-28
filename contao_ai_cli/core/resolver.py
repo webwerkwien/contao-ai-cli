@@ -423,8 +423,11 @@ def allows(constraint, version) -> bool | None:
 
 
 def raised_constraint(constraint, version) -> str:
-    """The constraint as it is when it allows `version`, else the same notation for its branch."""
-    if allows(constraint, version):
+    """The same notation for the branch of `version` when the constraint excludes it, else as it is.
+
+    One that cannot be read stays too: Composer then says whether it fits.
+    """
+    if allows(constraint, version) is not False:
         return constraint
     branch = branch_of(version)
     if re.fullmatch(r"v?\d+\.\d+\.\*", constraint or ""):

@@ -107,7 +107,7 @@ def test_which_versions_a_constraint_allows(constraint, version, expected):
 
 
 @pytest.mark.parametrize("old,new", [("^5.7", "^6.0"), ("5.7.*", "6.0.*"), ("~5.7.0", "~6.0.0"), ("^5.3 || ^5.7", "^6.0"),
-                                     ("^5.7 || ^6.0", "^5.7 || ^6.0"), ("dev-main", "^6.0")])
+                                     ("^5.7 || ^6.0", "^5.7 || ^6.0"), ("dev-main", "dev-main"), ("5.7 - 6.0", "5.7 - 6.0")])
 def test_a_constraint_is_only_rewritten_when_it_excludes_the_target(old, new):
     assert resolver.raised_constraint(old, "6.0.10") == new
 
@@ -218,6 +218,12 @@ def test_a_fitting_release_within_the_present_constraint_needs_none_in_the_call(
 def test_unknown_on_packagist_is_not_the_same_as_no_release():
     p = plan6(PROBLEM, meta=lambda name, *_: metadata(CORE) if name == CORE else None)
     assert all(b["fits"] is None and "Packagist" in b["message"] for b in p["blocked"])
+
+
+def test_an_unreadable_requirement_is_not_taken_for_no_release():
+    odd = {"acme/gallery": [{"version": "3.0.0", "require": {CORE: "5.7 - 6.0"}}]}
+    p = plan6(PROBLEM, meta=lambda name, *_: odd.get(name) or metadata(name))
+    assert "unknown" in next(b for b in p["blocked"] if b["package"] == "acme/gallery")["message"]
 
 
 def test_an_extension_named_in_the_call_is_part_of_the_plan():

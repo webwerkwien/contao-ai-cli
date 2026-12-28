@@ -139,15 +139,23 @@ def _with_release(blocker: dict, target: str, roots: dict, needs: dict, metadata
     """The blocker with its newest release that allows the target, and what to do about it."""
     name = blocker["package"]
     releases = metadata(name)
-    fits = next((str(r["version"]).lstrip("v") for r in releases or [] if is_plain_release(r.get("version"))
-                 and resolver.CORE not in (r.get("conflict") or {})
-                 and ((r.get("require") or {}).get(resolver.CORE) is None
-                      or resolver.allows(r["require"][resolver.CORE], target))), None)
+    fits, unread = None, False
+    for r in releases or []:
+        if not is_plain_release(r.get("version")) or resolver.CORE in (r.get("conflict") or {}):
+            continue
+        needed = (r.get("require") or {}).get(resolver.CORE)
+        verdict = True if needed is None else resolver.allows(needed, target)
+        if verdict:
+            fits = str(r["version"]).lstrip("v")
+            break
+        unread = unread or verdict is None
     branch = resolver.branch_of(target)
     verb = "conflicts with" if blocker["relation"] == "conflicts" else "requires"
     message = f"{name} {blocker['installed']} {verb} {resolver.CORE} {blocker['constraint']}. "
     if releases is None:
         message += f"Packagist has no answer for it, so whether a release fits Contao {branch} is unknown."
+    elif fits is None and unread:
+        message += f"The requirements of its releases could not all be read, so whether one fits Contao {branch} is unknown."
     elif fits is None:
         message += f"No stable release fits Contao {branch} yet."
     elif name in roots:
