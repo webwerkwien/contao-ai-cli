@@ -257,3 +257,29 @@ class TestBundleUpdateSiteCheck:
     def test_saved_pages_go_before_the_root_pages(self, tmp_path, monkeypatch):
         _, _, seen = self._invoke(tmp_path, monkeypatch, 200, saved_urls=["https://example.org/a"])
         assert seen[0] == ["https://example.org/a"]
+
+
+def test_every_page_asked_through_the_kernel_gets_its_own_process():
+    """Contao keeps state in the process: from the second page on a shared one answers 500 for a page that is fine."""
+    asked = []
+
+    def run_raw(command, stdin_data=None, **kwargs):
+        urls = [w for w in command.split() if w.startswith("https://")]
+        asked.append(urls)
+        return {"returncode": 0, "stderr": "", "stdout": json.dumps(
+            {u: {"status": 200 if i == 0 else 500, "title": "T", "size": 9} for i, u in enumerate(urls)})}
+
+    backend = MagicMock(php_path="php", contao_root="/srv/site")
+    backend.run_raw.side_effect = run_raw
+    pages = sc.kernel_snapshot(backend, ["https://example.com/", "https://example.com/b"])
+    assert asked == [["https://example.com/"], ["https://example.com/b"]]
+    assert {u: p["status"] for u, p in pages.items()} == {"https://example.com/": 200, "https://example.com/b": 200}
+
+
+def test_a_page_the_kernel_does_not_answer_leaves_the_others_checked():
+    backend = MagicMock(php_path="php", contao_root="/srv/site")
+    backend.run_raw.side_effect = [
+        {"returncode": 255, "stdout": "", "stderr": ""},
+        {"returncode": 0, "stdout": '{"https://example.com/b":{"status":200,"title":"T","size":9}}', "stderr": ""}]
+    pages = sc.kernel_snapshot(backend, ["https://example.com/", "https://example.com/b"])
+    assert [p["checked"] for p in pages.values()] == [False, True]

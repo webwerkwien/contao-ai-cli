@@ -26,21 +26,19 @@ _TITLE = re.compile(rb"<title[^>]*>(.*?)</title>", re.I | re.S)
 _KERNEL_PHP = r"""<?php
 use Contao\ManagerBundle\HttpKernel\ContaoKernel;
 use Symfony\Component\HttpFoundation\Request;
-[, $root] = $argv; $urls = array_slice($argv, 2);
+[, $root, $url] = $argv;
 chdir($root); require 'vendor/autoload.php';
 $out = [];
-foreach ($urls as $url) {
-  try {
-    $request = Request::create($url);
-    $kernel = ContaoKernel::fromRequest(getcwd(), $request);
-    $response = $kernel->handle($request);
-    $body = (string) $response->getContent();
-    preg_match('~<title[^>]*>(.*?)</title>~is', $body, $m);
-    $out[$url] = ['status' => $response->getStatusCode(), 'title' => isset($m[1]) ? trim(html_entity_decode($m[1])) : null, 'size' => strlen($body)];
-    $kernel->terminate($request, $response);
-  } catch (\Throwable $e) {
-    $out[$url] = ['status' => null, 'error' => get_class($e).': '.$e->getMessage()];
-  }
+try {
+  $request = Request::create($url);
+  $kernel = ContaoKernel::fromRequest(getcwd(), $request);
+  $response = $kernel->handle($request);
+  $body = (string) $response->getContent();
+  preg_match('~<title[^>]*>(.*?)</title>~is', $body, $m);
+  $out[$url] = ['status' => $response->getStatusCode(), 'title' => isset($m[1]) ? trim(html_entity_decode($m[1])) : null, 'size' => strlen($body)];
+  $kernel->terminate($request, $response);
+} catch (\Throwable $e) {
+  $out[$url] = ['status' => null, 'error' => get_class($e).': '.$e->getMessage()];
 }
 echo json_encode($out);
 """
@@ -82,18 +80,19 @@ def _fetch(url: str, opener=urllib.request.urlopen) -> dict:
 
 
 def kernel_snapshot(backend, urls) -> dict:
-    """The same pages through the Contao kernel on the server; {url: entry}."""
-    if not urls:
-        return {}
-    command = f"{shlex.quote(backend.php_path)} -- " + " ".join(shlex.quote(a) for a in [backend.contao_root, *urls])
-    try:
-        result = backend.run_raw(command, stdin_data=_KERNEL_PHP, timeout=120, check=False)
-        m = re.search(r"\{.*\}", result["stdout"], re.S)
-        data = json.loads(m.group(0)) if m else {}
-    except (ContaoBackendError, ValueError):
-        data = {}
+    """The same pages through the Contao kernel on the server; {url: entry}.
+
+    One PHP process per page: Contao keeps state in the process, and the second page in it answers 500.
+    """
     out = {}
     for url in urls:
+        command = " ".join(shlex.quote(a) for a in (backend.php_path, "--", backend.contao_root, url))
+        try:
+            result = backend.run_raw(command, stdin_data=_KERNEL_PHP, timeout=120, check=False)
+            m = re.search(r"\{.*\}", result["stdout"], re.S)
+            data = json.loads(m.group(0)) if m else {}
+        except (ContaoBackendError, ValueError):
+            data = {}
         entry = data.get(url) if isinstance(data, dict) else None
         if not isinstance(entry, dict) or entry.get("status") is None:
             out[url] = {"url": url, "checked": False, "via": "kernel",

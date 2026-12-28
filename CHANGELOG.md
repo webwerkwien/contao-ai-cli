@@ -8,6 +8,10 @@ This file was reconstructed from the git history and the GitHub releases on 2026
 
 ### Fixed
 
+- Page check of an update: pages that cannot be fetched from outside are asked through the
+  Contao kernel, now in one PHP process each. From the second page on they were reported with
+  status 500 before and after the update alike, so a page that really broke went unnoticed;
+  the error also appeared in the site's log.
 - `contao update --to` names an extension that excludes the new branch only through another
   Contao package, such as `contao/manager-bundle` (`blocked`), instead of answering
   `unresolved`. Each entry of `blocked` has `on`: the package it is bound to.
