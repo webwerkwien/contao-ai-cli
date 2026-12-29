@@ -4,6 +4,25 @@ All notable changes to this project are documented here. The project adheres to 
 
 This file was reconstructed from the git history and the GitHub releases on 2026-08-24, so entries before that date describe what the tags contain rather than what was written at release time.
 
+## Unreleased
+
+Works with the same core versions as v1.26.2; nothing new needs contao-ai-core-bundle.
+
+### Added
+
+- **`contao update --raise <vendor/package>:<constraint>` takes an installed extension to a newer
+  branch**, such as 3.1 to 3.2 or 0.9 to 0.10: planned first, then exactly that plan with
+  `--plan ID --yes`, with backup, maintenance mode, `contao:migrate` and page check. The constraint
+  goes into `composer.json` as given. Repeatable, for extensions that only fit together. With the
+  bare name it lists the newer branches, those of private repositories included, and plans nothing.
+- The plan marks a new major version, and below 1.0 every new branch, as `breaking`, and names the
+  branches in between. After a migration `wayBack` brings code and database back together.
+- `contao update --package` names the newer branches it does not take (`newerBranches`).
+
+### Changed
+
+- `contao require` points to `contao update --raise` when the extension is already installed.
+
 ## v1.26.2 - 2026-12-28
 
 ### Fixed

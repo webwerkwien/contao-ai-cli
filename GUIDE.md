@@ -258,7 +258,7 @@ it explains more:
 |---|---|
 | `contao-version`, `php-version`, `php-extension`, `other-package` | the newest release does not fit this site; `release`, `needs` and `constraint` name it |
 | `not-found` | wrong name, or a repository missing in `composer.json` |
-| `already-installed` | also as a dependency of another package |
+| `already-installed` | also as a dependency of another package; a newer branch comes with `contao update --raise` |
 | `not-an-extension` | type is neither `contao-bundle` nor `contao-module` |
 | `own-bundle` | the two contao-ai bundles: `bundle install` |
 | `unstable` | only a development or beta version fits; it has to be asked for by name (`vendor/package:dev-main`) |
@@ -391,6 +391,7 @@ contao-ai-cli contao update --scope contao --json    # plan: newest patch of the
 contao-ai-cli contao update --package scheb/2fa-bundle --json   # plan: exactly these packages
 contao-ai-cli contao update --scope security --allow-minor twig/twig --json   # this one may change its branch
 contao-ai-cli contao update --to 5.7 --json          # plan: jump to a newer Contao branch, see below
+contao-ai-cli contao update --raise "vendor/extension:^3.2" --json   # plan: raise an extension to a newer branch, see below
 contao-ai-cli contao update --plan <id> --backup-dir <dir> --json        # what --yes would do
 contao-ai-cli contao update --plan <id> --backup-dir <dir> --yes --json  # carry it out
 ```
@@ -439,6 +440,7 @@ switched it on); then `composer.lock`, `composer audit`, the pages and the prod 
 | `via` | `contao-manager` or `composer`: whose Composer runs |
 | `list` | the packages passed to Composer, each held to its branch (`name:X.Y.*`), or to the new one from `branchChanges` |
 | `branchChanges` | `{package, from, to, fix}` per package that changes its branch: through `--allow-minor`, or as a dependency with `--with-dependencies` (`fix: null`) |
+| `newerBranches` | `{package, installed, branches, command}` per package of `--package` that has newer branches; this plan holds the installed one, `command` lists them (missing when there are none) |
 | `rounds` | packages added because Composer asked for them as partners |
 | `changes` | `{package, action, from, to}` per package Composer would change |
 | `fixes` | the vulnerabilities these changes fix |
@@ -487,6 +489,68 @@ without a package list and not with `-W`; hold the branch (`'name:7.4.*'`); name
 released together (`self.version`, e.g. `'scheb/2fa-*'`) together; read the dry run's
 `Upgrading` lines, since a partial update can leave a package where it is and exit 0; and
 quote patterns such as `'contao/*'`, which the shell would otherwise expand.
+
+### Raising an extension to a newer branch: `contao update --raise` (v1.27.0)
+
+`--package` holds every package on its installed branch. `--raise` takes an installed
+extension to a newer one, 3.1 to 3.2 or 0.9 to 0.10, and changes its constraint in
+`composer.json`. **Which branch is the user's decision.**
+
+```bash
+contao-ai-cli contao update --raise vendor/extension --json              # lists the newer branches, plans nothing
+contao-ai-cli contao update --raise "vendor/extension:^3.2" --json       # plan; changes nothing
+contao-ai-cli contao update --raise "vendor/a:^0.10" --raise "vendor/b:^0.5" --json   # together, in one plan
+contao-ai-cli contao update --plan <id> --backup-dir <dir> --yes --json  # carry it out
+```
+
+1. **List the branches** with the bare name and show them to the user. `available` holds
+   `{package, installed, constraint, branches}`, each branch `{branch, newest, breaking,
+   command}`; `branches: null` means Composer did not list the releases, never that there are
+   none. Private repositories of the site are included. Whether a branch fits the site only
+   the plan says.
+2. **Plan** with the constraint. It goes into `composer.json` as given; quote it, since the
+   shell reads `>`, `<` and `|`.
+3. **`breaking: true`** marks a new major version and, below 1.0, every new branch. It is
+   planned because the branch was named; read the changelog, also of the branches in
+   `skipped`, and tell the user what changes before asking for the yes.
+
+First only the named packages move. If that cannot be resolved, their dependencies may, as
+few as possible; Contao itself and the Symfony branch never do. A dependency nothing needs any
+more is removed and named in `notes`. No migration may be open. `--raise` goes with no other
+planning option and is never saved.
+
+**The plan's answer** has the fields of `contao update`, and:
+
+| Field | Meaning |
+|---|---|
+| `kind` | `raise` |
+| `raised` | `{package, from, to, constraintFrom, constraintTo, breaking, skipped}` per named package |
+| `alongside` | what is known about each new package, as with `contao require` |
+| `notes` | what to read and what to know before the yes |
+
+**When there is no plan**, `reason` says why. Besides those of `contao require`
+(`php-version`, `contao-version`, `other-package`, `unstable`, `plugin-not-allowed`,
+`moves-too-much` and so on):
+
+| `reason` | Meaning |
+|---|---|
+| `not-installed` | `contao require` installs it |
+| `not-direct` | another package brings it; raise that one |
+| `contao-package`, `own-bundle` | `contao update --to`, `bundle update` |
+| `not-a-release` | installed from a branch such as `dev-main` |
+| `nothing-to-raise`, `older` | the constraint allows nothing newer here, or only an older release |
+| `named-twice` | the same package more than once |
+| `pending-migrations`, `migrations-unknown` | run `contao migrate` first; `pending` names them |
+
+**The run** is the one of `contao update`, with these differences:
+
+- `composer require ... --no-install`; the planned constraints must be the only change in
+  `composer.json`, and no Composer plugin may come in without permission.
+- The backup level is `extended` unless the call names one (a saved `full` stays).
+- `wayBack.together` replaces `code` and `database`. When the migration changed nothing, it
+  brings back the code alone. Otherwise both go back, and everything written to the site since
+  the backup is lost, orders included: look at the site right after the run.
+- The answer has `raised`, `newCommands`, `schemaSynced` and `nextSteps`, as after `contao require`.
 
 ### Jumping to a newer Contao branch: `contao update --to` (v1.25.0)
 

@@ -134,6 +134,21 @@ The plan says where the extension is still used, and is refused while it is; `--
 plans the removal anyway. Its tables and columns stay in the database unless the plan was made
 with `--drop-data`. Insert tags and links in texts are not looked for.
 
+### Raising an extension to a newer branch
+
+`contao update --raise` takes an installed extension to a newer branch, such as 3.1 to 3.2 or
+0.9 to 0.10. With the bare name it lists the newer branches; with a constraint it plans:
+
+```bash
+contao-ai-cli --session my-site contao update --raise vendor/extension
+contao-ai-cli --session my-site contao update --raise "vendor/extension:^3.2"
+```
+
+The constraint goes into `composer.json` as given. The plan marks a new major version, and below
+1.0 every new branch, as one that may break. Exactly that plan is then carried out with
+`contao update --plan <id> --backup-dir <dir> --yes`. Once a migration has run, code and database
+only go back together.
+
 ### Jumping to a newer Contao branch
 
 `contao update --to` moves Contao to a newer branch, such as 5.3 to 5.7 or 5.7 to 6.0. It plans

@@ -5,8 +5,8 @@ from pathlib import Path
 
 import click
 
-from contao_ai_cli.core import (contao_jump, contao_ops, contao_remove, contao_require, contao_update, dca_schema, manager as manager_mod, session as session_mod,
-                                site_check, update_backup, update_run)
+from contao_ai_cli.core import (contao_jump, contao_ops, contao_raise, contao_remove, contao_require, contao_update, dca_schema,
+                                manager as manager_mod, session as session_mod, site_check, update_backup, update_run)
 from contao_ai_cli.core.status import cli_prefix
 from contao_ai_cli.utils.contao_backend import ContaoBackendError
 from .cli_health import _session_name as _session_arg
@@ -131,6 +131,8 @@ def _plan_text(plan: dict) -> str:
             if update_run.is_jump(plan) else _removal_text(plan) if plan.get("usage") else []
         return "\n".join([f"[ERROR] {plan.get('message')}", *extra]) + (
             f"\n\n{plan['composer']}" if plan.get("composer") else "")
+    if "available" in plan:
+        return "\n".join(_available_text(plan))
     if "id" not in plan:
         lines = [plan.get("message", "")]
         sec, contao = plan.get("security"), plan.get("contao") or {}
@@ -144,6 +146,8 @@ def _plan_text(plan: dict) -> str:
         lines += _extension_text(plan)
     elif update_run.is_jump(plan):
         lines += _jump_text(plan)
+    elif update_run.is_raise(plan):
+        lines += _raise_text(plan)
     elif update_run.is_remove(plan):
         lines += [f"composer remove {plan['package']}", *_removal_text(plan)]
     elif plan["list"]:  # a bare "composer update" would read as: update everything
@@ -157,6 +161,8 @@ def _plan_text(plan: dict) -> str:
     lines.append(f"fixes: {len(plan['fixes'])}, remaining: {len(plan['remaining'])}")
     for b in plan["blocked"]:
         lines.append(f"  blocked {b['package']}: {b['message']}")
+    for n in plan.get("newerBranches") or []:
+        lines.append(f"newer branch of {n['package']}: {', '.join(n['branches'])} ({n['command']})")
     if plan.get("notReloadable"):
         lines.append("not from Packagist: " + ", ".join(plan["notReloadable"]))
     if plan.get("managerUpdate"):
@@ -170,6 +176,20 @@ def _jump_text(plan: dict) -> list[str]:
     lines = [f"Contao {plan['from']} -> {plan['target']}"]
     lines += [f"  composer.json: {r['package']} {r['from'] or '(new)'} -> {r['to']}" for r in plan["require"]]
     return lines + [f"  note: {n}" for n in plan["notes"]] + _follow_up_text(plan)
+
+
+def _raise_text(plan: dict) -> list[str]:
+    lines = [f"  composer.json: {r['package']} {r['constraintFrom']} -> {r['constraintTo']}" for r in plan["raised"]]
+    return lines + [f"  note: {n}" for n in plan["notes"]]
+
+
+def _available_text(plan: dict) -> list[str]:
+    lines = [plan["message"]]
+    for entry in plan["available"]:
+        lines.append(f"{entry['package']} {entry['installed']} (composer.json: {entry['constraint']})")
+        lines += [f"  {b['newest']:<10} {b['command']}" + ("   may break: read the changelog" if b["breaking"] else "")
+                  for b in entry["branches"] or []]
+    return lines
 
 
 def _follow_up_text(plan: dict) -> list[str]:
@@ -213,6 +233,9 @@ def _extension_text(plan: dict) -> list[str]:
 @click.option("--to", "to", metavar="X.Y", help="Plan the jump of Contao to this newer branch, such as 5.7")
 @click.option("--with", "with_", multiple=True, metavar="VENDOR/PACKAGE[:CONSTRAINT]",
               help="With --to: raise this extension in the same plan (repeatable)")
+@click.option("--raise", "raise_", multiple=True, metavar="VENDOR/PACKAGE[:CONSTRAINT]",
+              help="Plan to raise this installed extension to a newer branch, such as acme/gallery:^3.2 (repeatable); "
+                   "without a constraint: list the newer branches")
 @click.option("--ignore-html5", is_flag=True,
               help="With --to: plan the jump although own .html5 templates stop working")
 @click.option("--with-dependencies", is_flag=True,
@@ -232,7 +255,7 @@ def _extension_text(plan: dict) -> list[str]:
               help="Remove the lock of a cut-off run (only once you are sure nothing runs)")
 @click.option("--json", "as_json", is_flag=True)
 @click.pass_context
-def update(ctx, scope, packages, allow_minor, to, with_, ignore_html5, with_dependencies, plan_id, yes, backup_dir, backup_level, check_urls,
+def update(ctx, scope, packages, allow_minor, to, with_, raise_, ignore_html5, with_dependencies, plan_id, yes, backup_dir, backup_level, check_urls,
            maintenance, save, release_lock, as_json):
     """Plan an update of Contao and its packages, or carry out a plan with --plan ID --yes."""
     session_path = ctx.obj.get("session") or session_mod.DEFAULT_SESSION_FILE
@@ -241,6 +264,8 @@ def update(ctx, scope, packages, allow_minor, to, with_, ignore_html5, with_depe
     if to and (scope or packages or allow_minor or with_dependencies or save or plan_id or yes or release_lock):
         raise click.UsageError("--to plans a jump on its own; only --with and --ignore-html5 go with it. Carry the plan out "
                                "with --plan ID --yes.")
+    if raise_ and (to or scope or packages or allow_minor or with_dependencies or save or plan_id or yes or release_lock):
+        raise click.UsageError("--raise plans on its own. Carry the plan out with --plan ID --yes.")
     if not to and (with_ or ignore_html5):
         raise click.UsageError("--with and --ignore-html5 belong to --to X.Y.")
     given = {"scope": sorted(scope) or None, "backupDir": backup_dir, "backupLevel": backup_level,
@@ -266,13 +291,21 @@ def update(ctx, scope, packages, allow_minor, to, with_, ignore_html5, with_depe
     elif plan_id:
         plan = contao_update.load_plan(plan_id)
         jump = bool(plan) and update_run.is_jump(plan)
-        if jump and not backup_level and settings["backupLevel"] == "basic":
+        raising = bool(plan) and update_run.is_raise(plan)
+        if (jump or raising) and not backup_level and settings["backupLevel"] == "basic":
             settings = {**settings, "backupLevel": "extended"}
         result = _carry_out(b, plan_id, yes, session, ctx.obj.get("session"), settings)
         if jump and yes and result.get("changes"):
             result.update(_after_jump(b, session_path, _session_arg(ctx.obj.get("session"))))
+        if raising and yes and result.get("changes"):
+            result.update(_after_install(b, result, session_path, _session_arg(ctx.obj.get("session"))))
     elif to:
         result = contao_jump.build_plan(b, to, with_=with_, ignore_html5=ignore_html5)
+        if result["executable"]:
+            contao_update.add_manager_hint(result, manager_mod.manager_state(b))
+            result["planFile"] = contao_update.save_plan(result, session)
+    elif raise_:
+        result = contao_raise.build_plan(b, raise_)
         if result["executable"]:
             contao_update.add_manager_hint(result, manager_mod.manager_state(b))
             result["planFile"] = contao_update.save_plan(result, session)
