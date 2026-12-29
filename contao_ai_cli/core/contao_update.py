@@ -24,7 +24,7 @@ import os
 import re
 import shlex
 
-from contao_ai_cli.cli.helpers import detect_contao_manager, is_newer_version
+from contao_ai_cli.cli.helpers import BACKEND_BUNDLE, CORE_BUNDLE, detect_contao_manager, is_newer_version
 from contao_ai_cli.core import resolver
 from contao_ai_cli.core.bundles import composer_command, get_package_releases, newer_branches, newest_patch
 from contao_ai_cli.core.session import DEFAULT_SESSION_DIR
@@ -151,7 +151,7 @@ def id_of(plan: dict) -> str:
     if plan.get("kind") == "remove":
         from contao_ai_cli.core import contao_remove  # it imports this module
         return plan_id(plan["lockHash"], contao_remove.id_items(plan), False, plan["changes"])
-    if plan.get("kind") in ("require", "jump"):
+    if plan.get("kind") in ("require", "jump", "raise"):
         items = [plan["kind"], *items, *(plan.get("requireFlags") or [])]
     return plan_id(plan["lockHash"], items, plan.get("withDependencies", False), plan["changes"])
 
@@ -217,6 +217,19 @@ def _branch_moves(lock, findings, allow_minor, releases) -> tuple[dict, list[dic
                 shown.append({"package": name, "from": resolver.branch_of(versions.get(name)),
                               "to": moves[name], "fix": target})
     return moves, shown, None
+
+
+def _newer_branches(versions: dict, packages, releases) -> list[dict]:
+    """The newer branches of the named packages: this command holds the branch, so their absence is said."""
+    out = []
+    for package in packages:
+        if package.startswith(("contao/", "symfony/")) or package in (CORE_BUNDLE, BACKEND_BUNDLE):
+            continue
+        newer = newer_branches(versions.get(package), releases(package) or [])
+        if newer:
+            out.append({"package": package, "installed": versions[package],
+                        "branches": [resolver.branch_of(v) for v in newer], "command": f"contao update --raise {package}"})
+    return out
 
 
 def _security_list(lock, findings, releases):
@@ -373,6 +386,9 @@ def build_plan(backend, scope=(), packages=(), with_dependencies: bool = False, 
     plan = {**base, "status": "ok", "list": items, "rounds": rounds, "changes": changes,
             "fixes": fixed, "remaining": remaining, "blocked": blocked,
             "pendingMigrations": situation["pendingMigrations"], "notReloadable": not_reloadable(lock)}
+    newer = _newer_branches(versions, [p for p in packages if p not in moves], releases)
+    if newer:
+        plan["newerBranches"] = newer
     plan["id"] = plan_id(situation["lockHash"], items, with_dependencies, changes)
     plan["executable"] = bool(changes)
     if not changes:

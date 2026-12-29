@@ -20,6 +20,8 @@ from contao_ai_cli.core.contao_update import DRY_RUN_TIMEOUT, not_reloadable, pl
 
 KIND = "require"
 MOVE_FLAGS = ("--update-with-dependencies", "--minimal-changes")
+OUT_OF_MEMORY = ("Composer ran out of memory on the server while resolving. The Contao Manager resolves in the Contao "
+                 "cloud and may get through; or raise PHP's memory_limit for the CLI.")
 NO_MINIMAL_CHANGES = '"--minimal-changes" option does not exist'
 
 
@@ -43,6 +45,20 @@ def require_command(composer: str, requirement, flags, mode: str) -> str:
 def dry_run(backend, composer: str, requirement, flags=()) -> dict:
     return backend.run_raw(require_command(composer, requirement, flags, "--dry-run"),
                            timeout=DRY_RUN_TIMEOUT, check=False)
+
+
+def resolve(backend, composer: str, requirement) -> tuple[dict, dict, list[str]]:
+    """(first answer, final answer, flags): the dry run with everything installed fixed, and only if that
+    cannot be resolved once more with the dependencies free to move."""
+    first = dry_run(backend, composer, requirement)
+    if not resolver.unresolved(first["stdout"]):
+        return first, first, []
+    flags = list(MOVE_FLAGS)
+    second = dry_run(backend, composer, requirement, flags)
+    if NO_MINIMAL_CHANGES in second["stdout"]:  # Composer below 2.7
+        flags = flags[:1]
+        second = dry_run(backend, composer, requirement, flags)
+    return first, second, flags
 
 
 def allow_plugins(backend, composer: str):
@@ -81,7 +97,7 @@ def plugin_message(names) -> str:
             f"so the user has to decide; once they agree, allow it in the project ({commands}) and plan again.")
 
 
-def _unsafe_moves(lock, changes) -> list[str]:
+def unsafe_moves(lock, changes) -> list[str]:
     """What an extension may not do to the packages already installed."""
     contao = set(resolver.contao_packages(lock)) - {resolver.CONFLICTS}
     problems = []
@@ -140,24 +156,15 @@ def build_plan(backend, spec: str, situation: dict | None = None, describe=packa
     versions = resolver.locked_versions(lock)
     if package in versions:
         return refuse("already-installed", f"{package} {versions[package]} is already installed (maybe as a dependency "
-                                           f"of another package). To update it: contao update --package {package}",
+                                           f"of another package). To update it: contao update --package {package}; "
+                                           f"for a newer branch: contao update --raise {package}",
                       installed=versions[package])
 
     requirement = f"{package}:{constraint}" if constraint else package
-    flags: list[str] = []
-    first = dry_run(backend, composer, requirement)
-    text, failed = first["stdout"], first["returncode"] != 0
-    if resolver.unresolved(text):
-        flags = list(MOVE_FLAGS)
-        second = dry_run(backend, composer, requirement, flags)
-        if NO_MINIMAL_CHANGES in second["stdout"]:  # Composer below 2.7
-            flags = flags[:1]
-            second = dry_run(backend, composer, requirement, flags)
-        text, failed = second["stdout"], second["returncode"] != 0
+    first, answer, flags = resolve(backend, composer, requirement)
+    text, failed = answer["stdout"], answer["returncode"] != 0
     if resolver.out_of_memory(text):
-        return refuse("out-of-memory", "Composer ran out of memory on the server while resolving. The Contao Manager "
-                                       "resolves in the Contao cloud and may get through; or raise PHP's memory_limit "
-                                       "for the CLI.")
+        return refuse("out-of-memory", OUT_OF_MEMORY)
     if failed or resolver.unresolved(text):
         # The first answer names the installed versions; the second one, free to move them, does not.
         why = resolver.require_refusal(first["stdout"], package) or resolver.require_refusal(text, package)
@@ -177,7 +184,7 @@ def build_plan(backend, spec: str, situation: dict | None = None, describe=packa
         return refuse("unstable", f"Only {target} fits this site, which is not a stable release. If the user wants it "
                                   f"anyway, name it: {package}:{target.split(' ')[0]}", release=target)
 
-    unsafe = _unsafe_moves(lock, changes)
+    unsafe = unsafe_moves(lock, changes)
     if unsafe:
         return refuse("moves-too-much", f"{package} {target} cannot be installed on its own: {'; '.join(unsafe)}.",
                       changes=changes)
