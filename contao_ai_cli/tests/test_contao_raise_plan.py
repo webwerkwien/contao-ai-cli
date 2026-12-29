@@ -213,3 +213,14 @@ def test_the_vulnerabilities_it_closes():
     findings = {GALLERY: [{"id": "GHSA-x", "affected": "<3.2.0"}]}
     p = plan(Server(UP[GALLERY]), f"{GALLERY}:^3.2", findings=findings)
     assert len(p["fixes"]) == 1 and p["remaining"] == []
+
+
+def test_a_release_with_four_numbers_is_a_release_too():
+    lock = {"packages": [*LOCK["packages"], {"name": "acme/suite", "version": "1.1.3.12013", "type": "contao-bundle"}]}
+    facts = {**FACTS, "require": {**FACTS["require"], "acme/suite": "^1.1"}}
+    server = Server("  - Upgrading acme/suite (1.1.3.12013 => 1.2.0.13001)\n",
+                    releases={"acme/suite": ["1.2.0.13001", "1.2.0.12900", "1.1.3.12013", "1.3.0-beta1"]})
+    listed = plan(server, "acme/suite", lock=lock, facts=facts)["available"][0]["branches"]
+    assert [(b["branch"], b["newest"]) for b in listed] == [("1.2", "1.2.0.13001")]
+    p = plan(server, "acme/suite:^1.2", lock=lock, facts=facts)
+    assert p["executable"] and p["raised"][0]["to"] == "1.2.0.13001"

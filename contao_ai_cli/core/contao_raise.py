@@ -17,7 +17,6 @@ import shlex
 
 from contao_ai_cli.cli.helpers import BACKEND_BUNDLE, CORE_BUNDLE, is_newer_version, version_tuple
 from contao_ai_cli.core import contao_jump, contao_require, package_info, resolver
-from contao_ai_cli.core.bundles import is_plain_release, newer_branches
 from contao_ai_cli.core.contao_update import DRY_RUN_TIMEOUT, not_reloadable, plan_id, read_situation
 
 KIND = "raise"
@@ -46,6 +45,17 @@ def breaking(old, new) -> bool:
     return a[:1] != b[:1] or (a[:1] == (0,) and a != b)
 
 
+def newer_branches(installed, versions) -> list[str]:
+    """The newest stable release of every branch above the installed one, oldest first.
+    Any number of parts: private packages also count 1.1.3.12013."""
+    best: dict[tuple, str] = {}
+    for v in versions:
+        branch = version_tuple(v)[:2]
+        if len(branch) == 2 and branch > version_tuple(installed)[:2] and (branch not in best or is_newer_version(v, best[branch])):
+            best[branch] = v
+    return [best[b] for b in sorted(best)]
+
+
 def _branches(package: str, installed: str, constraint: str, versions) -> dict:
     """What a bare name is answered with: the newer branches, and how to plan each."""
     entry = {"package": package, "installed": installed, "constraint": constraint, "branches": None}
@@ -70,7 +80,7 @@ def _refusal(package: str, lock, versions: dict, facts: dict) -> tuple[str, str]
         return "not-direct", (f"{package} is not required by the project itself"
                               + (f", it is installed for {', '.join(parents)}" if parents else "")
                               + ". Raise the extension that brings it.")
-    if not is_plain_release(versions[package]):
+    if len(version_tuple(versions[package])) < 2:
         return "not-a-release", (f"{package} is installed as {versions[package]}, not as a stable release; which branch "
                                  f"is newer cannot be judged.")
     return None
