@@ -21,6 +21,8 @@ Works with the same core versions as v1.26.2; nothing new needs contao-ai-core-b
 
 ### Changed
 
+- The `migrate` field of an update or installation has `unreadable: true` when `contao:migrate`
+  gave no report; until now that read like "nothing to migrate".
 - `contao require` points to `contao update --raise` when the extension is already installed.
 
 ## v1.26.2 - 2026-12-28

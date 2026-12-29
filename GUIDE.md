@@ -463,7 +463,7 @@ switched it on); then `composer.lock`, `composer audit`, the pages and the prod 
 | `lockCheck` | differences between `composer.lock` and the plan; empty when it matches |
 | `backup` | `{status, dir, database, tables, files, archives}` |
 | `maintenance` | `{before, after, turnedOn}` |
-| `migrate` | the result of `contao:migrate` |
+| `migrate` | the result of `contao:migrate`; `unreadable: true` when it gave no report, so its zeros say nothing |
 | `siteCheck` | `{worse, notChecked, changed, pages}`: only a page that was fine before and is not now counts as worse; a page that could not be reached is `notChecked`, never fine |
 | `newLogErrors` | new kinds of ERROR/CRITICAL lines in the prod log (`null`: not readable) |
 | `wayBack` | `code` and `database` commands apart, with a `warning`: restoring the database loses everything written since the backup |
@@ -493,8 +493,8 @@ quote patterns such as `'contao/*'`, which the shell would otherwise expand.
 ### Raising an extension to a newer branch: `contao update --raise` (v1.27.0)
 
 `--package` holds every package on its installed branch. `--raise` takes an installed
-extension to a newer one, 3.1 to 3.2 or 0.9 to 0.10, and changes its constraint in
-`composer.json`. **Which branch is the user's decision.**
+extension, or another package the project requires itself, to a newer one, 3.1 to 3.2 or 0.9
+to 0.10, and changes its constraint in `composer.json`. **Which branch is the user's decision.**
 
 ```bash
 contao-ai-cli contao update --raise vendor/extension --json              # lists the newer branches, plans nothing
@@ -516,7 +516,8 @@ contao-ai-cli contao update --plan <id> --backup-dir <dir> --yes --json  # carry
 
 First only the named packages move. If that cannot be resolved, their dependencies may, as
 few as possible; Contao itself and the Symfony branch never do. A dependency nothing needs any
-more is removed and named in `notes`. No migration may be open. `--raise` goes with no other
+more is removed and named in `notes`. No migration may be open; statements that only drop a
+table or column do not count. `--raise` goes with no other
 planning option and is never saved.
 
 **The plan's answer** has the fields of `contao update`, and:

@@ -429,13 +429,17 @@ def test_an_install_runs_the_migrations_after_composer_and_reports_them():
 
 
 def test_an_update_runs_them_too_and_nothing_to_do_is_zero():
-    b = migrating_backend("")
+    b = migrating_backend('{"type":"migration-pending","names":[],"hash":"x"}\n{"type":"schema-pending","commands":[],"hash":"x"}')
     with patch.object(bundles, "detect_contao_manager", return_value=MANAGED), versions("v1.7.1", "v1.7.2"), \
          patch.object(bundles, "get_bundle_latest_version", return_value="1.7.2"):
         result = bundles.install_bundle(b, "core", "update")
     assert result["status"] == "ok"
     assert result["migrate"] == {"migrations": 0, "schemaChanges": 0, "backup": None}
     assert len(migrate_calls(b)) == 1
+
+
+def test_an_empty_answer_is_not_nothing_to_do():
+    assert bundles.run_migrations(migrating_backend(""))["unreadable"] is True
 
 
 def test_no_composer_run_means_no_migration():

@@ -106,8 +106,8 @@ def _notes(raised, changes, types: dict, php) -> list[str]:
     downgrades = [c["package"] for c in changes if c["action"] == "downgrade"]
     if downgrades:
         notes.append("Goes back to an older release: " + ", ".join(downgrades))
-    return notes + ["Which migrations the new version brings is only known once it is installed; they run without dropping "
-                    "anything. After them, code and database only go back together.",
+    return notes + ["Which migrations the new version brings is only known once it is installed; they drop no table or "
+                    "column, but may drop an index. After them, code and database only go back together.",
                     f"Only the PHP of the shell was checked ({php or 'unknown'}); the website may run another version."]
 
 

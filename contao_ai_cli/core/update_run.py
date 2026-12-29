@@ -310,6 +310,14 @@ def preview(plan: dict, options: dict) -> dict:
             "message": "Nothing was changed. Run again with --yes to carry out exactly this plan."}
 
 
+def _raised_as_planned(plan: dict) -> bool:
+    """The summary a raise is shown with says the same as what the id covers."""
+    moves = {c["package"]: (c["from"], c["to"]) for c in plan["changes"]}
+    raised = plan.get("raised") or []
+    return plan["list"] == [f"{r['package']}:{r['constraintTo']}" for r in raised] and all(
+        moves.get(r["package"]) == (r["from"], r["to"]) for r in raised)
+
+
 def check_plan(plan: dict | None, session: str, kind: str = "update") -> str | None:
     if plan is None:
         return "No such plan. Make one with " + ("`contao update --scope ...`" if kind == "update"
@@ -322,7 +330,8 @@ def check_plan(plan: dict | None, session: str, kind: str = "update") -> str | N
     if not plan.get("executable"):
         return "This plan changes nothing; there is nothing to carry out."
     if contao_update.id_of(plan) != plan.get("id") or (
-            is_require(plan) and plan["list"] != [f"{plan.get('package')}:{plan.get('constraint')}"]):
+            is_require(plan) and plan["list"] != [f"{plan.get('package')}:{plan.get('constraint')}"]) or (
+            is_raise(plan) and not _raised_as_planned(plan)):
         return "The content of this plan does not match its id: it was edited. Make a new one."
     try:
         created = datetime.datetime.fromisoformat(plan["created"])
@@ -499,7 +508,7 @@ def _run(backend, plan, report, progress, backup_dir, backup_level, check_urls, 
         new = _new_tables(tables_before, table_names(backend))
         back = report["wayBack"] = way_back(session, backup, composer, plan, php, True, new)
     if is_raise(plan):
-        touched = "error" in migrate or migrate.get("migrations") or migrate.get("schemaChanges")
+        touched = any(migrate.get(k) for k in ("error", "unreadable", "migrations", "schemaChanges", "backup"))
         new = _new_tables(tables_before, table_names(backend)) if touched else None
         back = report["wayBack"] = way_back(session, backup, composer, plan, php, bool(touched), new)
     if "error" in migrate:

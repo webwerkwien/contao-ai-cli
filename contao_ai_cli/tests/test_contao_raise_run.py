@@ -215,3 +215,16 @@ def test_update_names_the_newer_branches_it_does_not_take():
     found = contao_update._newer_branches(versions, list(versions), {
         SHOP: ["0.10.1", "0.10.0", "0.9.26"], "symfony/asset": ["v8.0.0"], "acme/lib": None}.get)
     assert found == [{"package": SHOP, "installed": "0.9.26", "branches": ["0.10"], "command": f"contao update --raise {SHOP}"}]
+
+
+@pytest.mark.parametrize("report", [{"unreadable": True}, {"backup": "backup__2.sql.gz"}])
+def test_a_migration_that_cannot_be_judged_counts_as_migrated(monkeypatch, report):
+    site = RaiseSite(monkeypatch)
+    monkeypatch.setattr(update_run, "run_migrations", lambda b, tables=False: {"migrations": 0, "schemaChanges": 0, **report})
+    assert "backup restore" in " ".join(run(site)["wayBack"]["together"])
+
+
+@pytest.mark.parametrize("change", [{"to": "0.10.9"}, {"from": "0.9.1"}, {"constraintTo": "^0.10"}, {"package": "acme/other"}])
+def test_a_plan_whose_summary_was_edited_is_refused(change):
+    plan = raise_plan()
+    assert "edited" in update_run.check_plan({**plan, "raised": [{**RAISED[0], **change}]}, "site")

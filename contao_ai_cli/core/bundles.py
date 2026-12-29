@@ -203,7 +203,8 @@ def run_migrations(backend, tables: bool = False) -> dict:
     still fails ends the run with exit 1 and no error event -- its own `schema-result`
     carries the reason.
 
-    `tables=True` adds the tables the schema update created or changed.
+    `tables=True` adds the tables the schema update created or changed. `unreadable` is set when
+    the output held no event at all: the zeros then say nothing about the database.
     """
     command = f"{shlex.quote(backend.php_path)} bin/console contao:migrate --no-interaction --format=ndjson"
     try:
@@ -225,6 +226,8 @@ def run_migrations(backend, tables: bool = False) -> dict:
         "schemaChanges": sum(1 for e in events if e.get("type") == "schema-result" and e.get("isSuccessful")),
         "backup": next((e.get("name") for e in events if e.get("type") == "backup-result"), None),
     }
+    if not events:  # Contao reports what is pending even when that is nothing
+        report["unreadable"] = True
     if tables:
         report["tables"] = _touched_tables(events)
     warnings = [str(e["message"]) for e in events if e.get("type") == "warning" and e.get("message")]
